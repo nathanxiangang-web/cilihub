@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 const CloudPrivatePrefix = "cilihub-private-user-"
@@ -41,6 +42,7 @@ type CloudTask struct {
 	Hash, Magnet, Identity, Title, Key, Folder, State, Message string
 	SharedFolder                                               bool
 	OutputID                                                   string
+	CollectorName                                              string
 	Progress                                                   *float64
 	Files                                                      []CloudFile
 }
@@ -55,18 +57,22 @@ var cloudSchema = []string{
  UNIQUE(owner_id,info_hash))`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS shared_folder BOOLEAN NOT NULL DEFAULT FALSE`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS output_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS collector_name TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS collector_started_at TIMESTAMPTZ`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS cloud_collector_name ON cloud_tasks(collector_name)
+ WHERE owner_id=0 AND collector_name<>'' AND state NOT IN ('failed','no_mp4')`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS cloud_tasks_active_identity ON cloud_tasks(owner_id,identity)
  WHERE identity <> '' AND state NOT IN ('failed','no_mp4')`,
 	`CREATE INDEX IF NOT EXISTS cloud_tasks_pending ON cloud_tasks(updated_at,id)
  WHERE state IN ('queued','submitting','provider_queued','downloading','indexing','uncertain')`,
 }
 
-const cloudColumns = `id,owner_id,info_hash,magnet,identity,title,folder_key,folder_id,state,message,shared_folder,output_id,progress,files`
+const cloudColumns = `id,owner_id,info_hash,magnet,identity,title,folder_key,folder_id,state,message,shared_folder,output_id,collector_name,progress,files`
 
 func scanCloud(row interface{ Scan(...any) error }) (CloudTask, error) {
 	var task CloudTask
 	var files []byte
-	err := row.Scan(&task.ID, &task.Owner, &task.Hash, &task.Magnet, &task.Identity, &task.Title, &task.Key, &task.Folder, &task.State, &task.Message, &task.SharedFolder, &task.OutputID, &task.Progress, &files)
+	err := row.Scan(&task.ID, &task.Owner, &task.Hash, &task.Magnet, &task.Identity, &task.Title, &task.Key, &task.Folder, &task.State, &task.Message, &task.SharedFolder, &task.OutputID, &task.CollectorName, &task.Progress, &files)
 	if errors.Is(err, sql.ErrNoRows) {
 		return task, ErrNotFound
 	}
@@ -76,19 +82,23 @@ func scanCloud(row interface{ Scan(...any) error }) (CloudTask, error) {
 	return task, err
 }
 
-func (s *Store) QueueCloud(owner int64, hash, magnet, identity, title string) (CloudTask, bool, error) {
+func (s *Store) QueueCloud(owner int64, hash, magnet, identity, title, filename string) (CloudTask, bool, error) {
+	var name string
+	if owner == 0 {
+		name = CollectorName(filename)
+	}
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return CloudTask{}, false, err
 	}
-	task, err := scanCloud(s.db.QueryRow(`INSERT INTO cloud_tasks(owner_id,info_hash,magnet,identity,title,folder_key,shared_folder)
- VALUES($1,$2,$3,$4,$5,$6,TRUE) ON CONFLICT DO NOTHING RETURNING `+cloudColumns, owner, hash, magnet, identity, title, hex.EncodeToString(key[:])))
+	task, err := scanCloud(s.db.QueryRow(`INSERT INTO cloud_tasks(owner_id,info_hash,magnet,identity,title,folder_key,shared_folder,collector_name)
+ VALUES($1,$2,$3,$4,$5,$6,TRUE,$7) ON CONFLICT DO NOTHING RETURNING `+cloudColumns, owner, hash, magnet, identity, title, hex.EncodeToString(key[:]), name))
 	if !errors.Is(err, ErrNotFound) {
 		return task, err == nil, err
 	}
 	task, err = scanCloud(s.db.QueryRow(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND
- (info_hash=$2 OR ($3<>'' AND identity=$3 AND state NOT IN ('failed','no_mp4')))
- ORDER BY (info_hash=$2) DESC,id LIMIT 1`, owner, hash, identity))
+ (info_hash=$2 OR ((($3<>'' AND identity=$3) OR ($4<>'' AND collector_name=$4)) AND state NOT IN ('failed','no_mp4')))
+ ORDER BY (info_hash=$2) DESC,id LIMIT 1`, owner, hash, identity, name))
 	return task, false, err
 }
 
@@ -100,8 +110,28 @@ func (s *Store) CloudTasks(owner, before int64) ([]CloudTask, error) {
 	return s.cloudRows(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND ($2=0 OR id<$2) ORDER BY id DESC LIMIT 100`, owner, before)
 }
 
-func (s *Store) PendingCloud() ([]CloudTask, error) {
-	return s.cloudRows(`SELECT ` + cloudColumns + ` FROM cloud_tasks WHERE state IN ('queued','submitting','provider_queued','downloading','indexing','publishing','uncertain') ORDER BY updated_at,id LIMIT 32`)
+func (s *Store) PendingCloud(collectorEnabled, privateEnabled bool) ([]CloudTask, error) {
+	return s.pendingCloudAt(collectorEnabled, privateEnabled, time.Now())
+}
+
+func (s *Store) pendingCloudAt(collectorEnabled, privateEnabled bool, at time.Time) ([]CloudTask, error) {
+	start, open := collectorWindow(at)
+	// Reserve one new submission per poll. A backlog must not delay checking
+	// existing downloads, and disabled queues must not take the available slot.
+	return s.cloudRows(`WITH active AS (
+		SELECT * FROM cloud_tasks
+		WHERE ((owner_id=0 AND $1 AND (state<>'queued' OR
+			(SELECT count(*) FROM cloud_tasks WHERE owner_id=0 AND collector_started_at >= $3) < $4))
+			OR (owner_id>0 AND $2))
+		AND (owner_id<>0 OR state<>'uncertain' OR updated_at<now()-interval '10 minutes')
+        AND (state<>'queued' OR message<>'等待 115 创建下载目录' OR updated_at<now()-interval '10 minutes')
+		AND state IN ('queued','submitting','provider_queued','downloading','indexing','publishing','uncertain')
+	), batch AS (
+		(SELECT * FROM active WHERE state='queued' ORDER BY updated_at,id LIMIT 1)
+		UNION ALL
+		(SELECT * FROM active WHERE state<>'queued' ORDER BY updated_at,id LIMIT 32)
+	)
+	SELECT `+cloudColumns+` FROM batch ORDER BY (state='queued') DESC,updated_at,id`, collectorEnabled && open, privateEnabled, start, collectorDailyLimit)
 }
 
 func (s *Store) cloudRows(query string, args ...any) ([]CloudTask, error) {
@@ -122,6 +152,12 @@ func (s *Store) cloudRows(query string, args ...any) ([]CloudTask, error) {
 }
 
 func (s *Store) UpdateCloud(task CloudTask, next, message string) (bool, error) {
+	if task.Owner == 0 && next == "submitting" {
+		if task.State != "queued" {
+			return false, nil
+		}
+		return s.reserveCollector(task, time.Now)
+	}
 	if task.Files == nil {
 		task.Files = []CloudFile{}
 	}

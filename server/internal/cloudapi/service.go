@@ -15,10 +15,12 @@ import (
 )
 
 type taskStore interface {
-	QueueCloud(int64, string, string, string, string) (store.CloudTask, bool, error)
+	CollectorNames() (map[string]bool, error)
+	ReservePublication(store.CloudTask) (bool, error)
+	QueueCloud(int64, string, string, string, string, string) (store.CloudTask, bool, error)
 	CloudTask(int64, int64) (store.CloudTask, error)
 	CloudTasks(int64, int64) ([]store.CloudTask, error)
-	PendingCloud() ([]store.CloudTask, error)
+	PendingCloud(collectorEnabled, privateEnabled bool) ([]store.CloudTask, error)
 	UpdateCloud(store.CloudTask, string, string) (bool, error)
 }
 
@@ -31,6 +33,7 @@ type provider interface {
 	find(context.Context, string, string) (*remoteTask, bool, error)
 	submit(context.Context, string, string) error
 	files(context.Context, string, string) ([]store.CloudFile, error)
+	cleanOutput(context.Context, store.CloudTask) error
 	publish(context.Context, store.CloudTask) ([]store.CloudFile, error)
 	link(context.Context, string, string, store.CloudFile, string) (string, error)
 }
@@ -89,20 +92,18 @@ func (s *Service) Run(ctx context.Context) {
 	if s.source == nil {
 		return
 	}
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
 	for {
 		s.tick(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(30 * time.Second):
 		}
 	}
 }
 
 func (s *Service) tick(ctx context.Context) {
-	tasks, err := s.db.PendingCloud()
+	tasks, err := s.db.PendingCloud(len(s.collectorKey) > 0, s.private)
 	if err != nil {
 		s.logger.Print("云下载读取队列失败")
 		return
@@ -127,10 +128,23 @@ func (s *Service) update(task store.CloudTask, next, message string) bool {
 }
 
 func (s *Service) advance(ctx context.Context, task store.CloudTask) {
+	if task.Owner == 0 {
+		end, open := store.CollectorDeadline(time.Now())
+		if !open {
+			return
+		}
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, end)
+		defer stop()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if task.State == "queued" {
 		folder, err := s.source.folder(ctx, task)
+		if errors.Is(err, errDuplicateName) {
+			s.update(task, "no_mp4", "已有同名视频，已跳过下载")
+			return
+		}
 		if err != nil {
 			s.update(task, "queued", "等待 115 创建下载目录")
 			return
@@ -239,6 +253,14 @@ func (s *Service) index(ctx context.Context, task store.CloudTask) {
 }
 
 func (s *Service) publish(ctx context.Context, task store.CloudTask) {
+	ok, err := s.db.ReservePublication(task)
+	if err != nil {
+		s.logger.Printf("任务 %d 无法核对每日入库限额", task.ID)
+		return
+	}
+	if !ok || ctx.Err() != nil {
+		return
+	}
 	files, err := s.source.publish(ctx, task)
 	if err != nil {
 		s.update(task, "publishing", "整理暂未完成，稍后继续")
@@ -249,5 +271,10 @@ func (s *Service) publish(ctx context.Context, task store.CloudTask) {
 		s.update(task, "no_mp4", "合格的 MP4 在目标目录已有同名文件")
 		return
 	}
-	s.update(task, "ready", "下载完成")
+	if s.update(task, "ready", "下载完成") {
+		task.State = "ready"
+		if err := s.source.cleanOutput(ctx, task); err != nil {
+			s.logger.Printf("任务 %d 已入库，暂存目录清理未完成", task.ID)
+		}
+	}
 }

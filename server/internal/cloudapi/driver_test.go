@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SheltonZhu/115driver/pkg/driver"
 	"github.com/nathanxiangang-web/cilihub/server/internal/store"
@@ -41,6 +42,57 @@ func TestProviderRequiresExactFolder(t *testing.T) {
 	task, foreign, err = s.find(context.Background(), hash, "333")
 	if err != nil || !foreign || task != nil {
 		t.Fatalf("accepted unrelated folder: %+v, %v, %v", task, foreign, err)
+	}
+	if calls != 2 {
+		t.Fatalf("re-read %d pages within one snapshot", calls)
+	}
+}
+
+func TestIncompleteListBacksOffAndRecovers(t *testing.T) {
+	calls := 0
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			return jsonReply(r, `{"state":true,"page_count":2,"tasks":[{"info_hash":"abc","wp_path_id":"12","status":2}]}`), nil
+		case 2, 3:
+			resp := jsonReply(r, "<html>busy</html>")
+			resp.StatusCode = http.StatusMethodNotAllowed
+			return resp, nil
+		default:
+			return jsonReply(r, `{"state":true,"page_count":1,"tasks":[{"info_hash":"ABC","wp_path_id":"12","status":2,"file_id":"34"}]}`), nil
+		}
+	})
+	s := &sdk{client: driver.New(driver.WithClient(&http.Client{Transport: transport}))}
+	for _, hash := range []string{"abc", "other", "abc"} {
+		if task, _, err := s.find(context.Background(), hash, "12"); err == nil || task != nil {
+			t.Fatal("partial list used to reconcile a task")
+		}
+	}
+	if calls != 2 || s.offline.delay != 2*time.Minute {
+		t.Fatalf("expected shared cooldown, requests=%d delay=%s", calls, s.offline.delay)
+	}
+	s.offline.next = time.Time{}
+	if _, _, err := s.find(context.Background(), "abc", "12"); err == nil || s.offline.delay != 4*time.Minute {
+		t.Fatal("repeated failure did not increase backoff")
+	}
+	s.offline.next = time.Time{}
+	task, foreign, err := s.find(context.Background(), "abc", "12")
+	if err != nil || foreign || task == nil || task.outputID != "34" || s.offline.delay != 0 {
+		t.Fatalf("failed recovery: task=%+v foreign=%v err=%v", task, foreign, err)
+	}
+}
+
+func TestFolderFallbackCannotCreateInRoot(t *testing.T) {
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet {
+			t.Fatal("attempted to create a folder after 115 returned the wrong CID")
+		}
+		return jsonReply(r, `{"state":true,"cid":"0","count":0,"data":[]}`), nil
+	})
+	s := &sdk{client: driver.New(driver.WithClient(&http.Client{Transport: transport})), collectorRoot: "500"}
+	if _, err := s.folder(context.Background(), store.CloudTask{SharedFolder: true}); err == nil {
+		t.Fatal("accepted drive root fallback")
 	}
 }
 

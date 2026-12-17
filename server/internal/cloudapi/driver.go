@@ -19,6 +19,7 @@ import (
 )
 
 var (
+	errDuplicateName = errors.New("已有同名视频")
 	errProvider      = errors.New("115 请求失败")
 	errOutputPending = errors.New("115 结果尚未出现在目标目录")
 	idPattern        = regexp.MustCompile("^[1-9][0-9]{0,23}$")
@@ -63,17 +64,22 @@ func newService(db taskStore, cfg Config, logger *log.Logger) (*Service, error) 
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	s.source = &sdk{
-		client:      driver.New(driver.WithClient(client), driver.UA(driver.UA115Browser)).ImportCredential(credential),
-		privateRoot: cfg.PrivateRoot, collectorRoot: cfg.CollectorRoot, cdn: cdn,
+		libraryNames: db.CollectorNames,
+		client:       driver.New(driver.WithClient(client), driver.UA(driver.UA115Browser)).ImportCredential(credential),
+		logger:       logger,
+		privateRoot:  cfg.PrivateRoot, collectorRoot: cfg.CollectorRoot, cdn: cdn,
 	}
 	s.private = cfg.PrivateRoot != ""
 	return s, nil
 }
 
 type sdk struct {
+	libraryNames                    func() (map[string]bool, error)
 	client                          *driver.Pan115Client
 	privateRoot, collectorRoot, cdn string
 	mu                              sync.Mutex
+	logger                          *log.Logger
+	offline                         offlineSnapshot
 }
 
 func (s *sdk) folder(ctx context.Context, task store.CloudTask) (string, error) {
@@ -81,21 +87,30 @@ func (s *sdk) folder(ctx context.Context, task store.CloudTask) (string, error) 
 	defer s.mu.Unlock()
 	if task.Owner == 0 {
 		if task.SharedFolder {
-			return s.ensure(ctx, s.collectorRoot, collectorInbox)
+			return s.ensure(ctx, s.collectorRoot, collectorInbox, task.CollectorName)
 		}
-		return s.ensure(ctx, s.collectorRoot, store.CloudCollectorPrefix+task.Key)
+		return s.ensure(ctx, s.collectorRoot, store.CloudCollectorPrefix+task.Key, task.CollectorName)
 	}
-	parent, err := s.ensure(ctx, s.privateRoot, store.CloudPrivatePrefix+strconv.FormatInt(task.Owner, 10))
+	parent, err := s.ensure(ctx, s.privateRoot, store.CloudPrivatePrefix+strconv.FormatInt(task.Owner, 10), "")
 	if err != nil || task.SharedFolder {
 		return parent, err
 	}
-	return s.ensure(ctx, parent, "task-"+task.Key)
+	return s.ensure(ctx, parent, "task-"+task.Key, "")
 }
 
-func (s *sdk) ensure(ctx context.Context, parent, name string) (string, error) {
+func (s *sdk) ensure(ctx context.Context, parent, name, expected string) (string, error) {
 	files, err := s.children(ctx, parent)
 	if err != nil {
 		return "", err
+	}
+	if expected != "" {
+		names, err := s.destinationNames(files)
+		if err != nil {
+			return "", err
+		}
+		if names[expected] {
+			return "", errDuplicateName
+		}
 	}
 	for _, f := range files {
 		if f.Name == name && f.IsDirectory {
@@ -122,20 +137,27 @@ func (s *sdk) children(ctx context.Context, parent string) ([]driver.File, error
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		page, err := s.client.ListPage(parent, offset, limit)
-		if err != nil || page == nil {
+		req := s.client.NewRequest().SetContext(ctx).ForceContentType("application/json;charset=UTF-8")
+		page, err := driver.GetFiles(req, parent, driver.WithOffset(offset), driver.WithLimit(limit))
+		// An invalid CID can silently fall back to the drive root. Never treat
+		// that response as an empty directory where we may create a folder.
+		if err != nil || page == nil || string(page.CategoryID) != parent || int64(page.Offset) != offset {
 			return nil, errProvider
 		}
-		for _, f := range *page {
+		for i := range page.Files {
+			f := new(driver.File).From(&page.Files[i])
 			if f.ParentID != parent || !idPattern.MatchString(f.FileID) {
 				return nil, errProvider
 			}
-			files = append(files, f)
+			files = append(files, *f)
 		}
-		if len(*page) == 0 {
+		offset += int64(len(page.Files))
+		if offset >= int64(page.Count) {
 			return files, nil
 		}
-		offset += int64(len(*page))
+		if len(page.Files) == 0 {
+			return nil, errProvider
+		}
 	}
 	return nil, errProvider
 }
@@ -143,47 +165,35 @@ func (s *sdk) children(ctx context.Context, parent string) ([]driver.File, error
 func (s *sdk) find(ctx context.Context, hash, folder string) (*remoteTask, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var foreign bool
-	for page := int64(1); page <= 1000; page++ {
-		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
-		}
-		result, err := s.client.ListOfflineTask(page)
-		if err != nil {
-			return nil, false, errProvider
-		}
-		for _, t := range result.Tasks {
-			if t == nil || !strings.EqualFold(t.InfoHash, hash) {
-				continue
-			}
-			if t.DirId != folder {
-				foreign = true
-				continue
-			}
-			remote := &remoteTask{}
-			switch {
-			case t.IsTodo():
-				remote.state = "provider_queued"
-			case t.IsRunning():
-				remote.state = "downloading"
-				if !math.IsNaN(t.Percent) && t.Percent >= 0 && t.Percent <= 100 {
-					remote.percent = &t.Percent
-				}
-			case t.IsDone():
-				remote.state = "done"
-				remote.outputID = t.FileId
-				percent := 100.0
-				remote.percent = &percent
-			case t.IsFailed():
-				remote.state = "failed"
-			}
-			return remote, false, nil
-		}
-		if page >= result.PageCount {
-			return nil, foreign, nil
-		}
+	if err := s.refreshOffline(ctx); err != nil {
+		return nil, false, err
 	}
-	return nil, false, errProvider
+	var foreign bool
+	for _, t := range s.offline.byHash[strings.ToLower(hash)] {
+		if t.DirId != folder {
+			foreign = true
+			continue
+		}
+		remote := &remoteTask{}
+		switch {
+		case t.IsTodo():
+			remote.state = "provider_queued"
+		case t.IsRunning():
+			remote.state = "downloading"
+			if !math.IsNaN(t.Percent) && t.Percent >= 0 && t.Percent <= 100 {
+				remote.percent = &t.Percent
+			}
+		case t.IsDone():
+			remote.state = "done"
+			remote.outputID = t.FileId
+			percent := 100.0
+			remote.percent = &percent
+		case t.IsFailed():
+			remote.state = "failed"
+		}
+		return remote, false, nil
+	}
+	return nil, foreign, nil
 }
 
 func (s *sdk) submit(ctx context.Context, magnet, folder string) error {
@@ -277,10 +287,12 @@ func (s *sdk) publish(ctx context.Context, task store.CloudTask) ([]store.CloudF
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]bool, len(destination))
+	names, err := s.destinationNames(destination)
+	if err != nil {
+		return nil, err
+	}
 	existing := make(map[string]driver.File, len(destination))
 	for _, f := range destination {
-		names[strings.ToLower(f.Name)] = true
 		existing[f.FileID] = f
 	}
 	if inbox, ok := existing[task.Folder]; !ok || !inbox.IsDirectory || inbox.Name != collectorInbox {
@@ -289,6 +301,9 @@ func (s *sdk) publish(ctx context.Context, task store.CloudTask) ([]store.CloudF
 	var result []store.CloudFile
 	var source map[string]store.CloudFile
 	for _, f := range task.Files {
+		if len(result) > 0 {
+			break
+		} // One automatic task consumes at most one video slot.
 		if entry, ok := existing[f.ID]; ok {
 			if entry.IsDirectory || !sameCloudFile(cloudFile(entry), f) {
 				return nil, errProvider
@@ -296,7 +311,7 @@ func (s *sdk) publish(ctx context.Context, task store.CloudTask) ([]store.CloudF
 			result = append(result, cloudFile(entry))
 			continue
 		}
-		if names[strings.ToLower(f.Name)] {
+		if names[store.CollectorName(f.Name)] {
 			continue
 		}
 		if source == nil {
@@ -322,7 +337,6 @@ func (s *sdk) publish(ctx context.Context, task store.CloudTask) ([]store.CloudF
 		if err != nil || moved == nil || moved.IsDirectory || moved.ParentID != s.collectorRoot || !sameCloudFile(cloudFile(*moved), f) {
 			return nil, errProvider
 		}
-		names[strings.ToLower(moved.Name)] = true
 		result = append(result, cloudFile(*moved))
 	}
 	return result, nil

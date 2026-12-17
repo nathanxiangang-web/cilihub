@@ -46,6 +46,7 @@ func (p *test115) files(_ context.Context, _, outputID string) ([]store.CloudFil
 	}
 	return p.output, nil
 }
+func (p *test115) cleanOutput(context.Context, store.CloudTask) error { return nil }
 func (p *test115) publish(_ context.Context, task store.CloudTask) ([]store.CloudFile, error) {
 	return task.Files, nil
 }

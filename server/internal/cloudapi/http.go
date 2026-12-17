@@ -139,6 +139,7 @@ func (s *Service) queue(w http.ResponseWriter, r *http.Request, owner int64) {
 		Magnet   string `json:"magnet"`
 		Title    string `json:"title"`
 		Identity string `json:"identity"`
+		Filename string `json:"filename"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
@@ -161,14 +162,17 @@ func (s *Service) queue(w http.ResponseWriter, r *http.Request, owner int64) {
 		}
 	}
 	request.Title = strings.TrimSpace(request.Title)
-	if len(request.Title) > 1024 || len(request.Identity) > 512 || strings.ContainsRune(request.Identity, 0) || strings.ContainsRune(request.Title, 0) {
+	if len(request.Filename) > 1024 || strings.ContainsRune(request.Filename, 0) || len(request.Title) > 1024 || len(request.Identity) > 512 || strings.ContainsRune(request.Identity, 0) || strings.ContainsRune(request.Title, 0) {
 		fail(w, 400, "资源名称过长或无效")
 		return
 	}
 	if request.Title == "" {
 		request.Title = "磁力下载"
 	}
-	task, created, err := s.db.QueueCloud(owner, hash, magnet, request.Identity, request.Title)
+	if owner == 0 && request.Filename == "" && strings.HasSuffix(strings.ToLower(request.Title), ".mp4") {
+		request.Filename = request.Title
+	}
+	task, created, err := s.db.QueueCloud(owner, hash, magnet, request.Identity, request.Title, request.Filename)
 	if err != nil {
 		fail(w, 503, "暂时无法登记任务，请稍后刷新")
 		return
