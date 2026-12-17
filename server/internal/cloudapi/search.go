@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,12 +47,15 @@ type magResponse struct {
 }
 
 type magResult struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Filename string `json:"filename"`
-	Magnet   string `json:"magnet"`
-	Size     string `json:"size"`
-	ListSize string `json:"list_size,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Filename  string `json:"filename"`
+	Magnet    string `json:"magnet"`
+	Size      string `json:"size"`
+	ListSize  string `json:"list_size,omitempty"`
+	MP4Name   string `json:"mp4_name,omitempty"`
+	MP4Bytes  int64  `json:"mp4_bytes,omitempty"`
+	NameMatch bool   `json:"name_match,omitempty"`
 }
 
 func newMagSearch(origin, keyFile string) (*magSearch, error) {
@@ -190,7 +194,16 @@ func (s *Service) searchStatus(w http.ResponseWriter, r *http.Request, owner int
 		write(w, 200, map[string]any{"state": "running", "items": []magResult{}})
 		return
 	}
-	out, status, err := m.call(r.Context(), http.MethodGet, magJobs+"/"+job.upstream+"/results", nil)
+	path := magJobs + "/" + job.upstream + "/results"
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		cursor, err := strconv.Atoi(raw)
+		if err != nil || cursor < 0 || cursor > 5 {
+			fail(w, 400, "搜索位置无效")
+			return
+		}
+		path += "?after=" + strconv.Itoa(cursor)
+	}
+	out, status, err := m.call(r.Context(), http.MethodGet, path, nil)
 	if err != nil || status != http.StatusOK || out.Job != job.upstream {
 		if status == http.StatusNotFound {
 			m.mu.Lock()
@@ -222,6 +235,12 @@ func (s *Service) searchStatus(w http.ResponseWriter, r *http.Request, owner int
 			item.Size = item.ListSize
 		}
 		item.ListSize = ""
+		// Never infer the size of a video from the total size of a torrent.
+		if !eligibleCloudFile(validResultTitle(item.MP4Name), item.MP4Bytes) || item.MP4Bytes > 1<<50 {
+			item.MP4Bytes = 0
+		}
+		item.NameMatch = item.MP4Bytes > 0 && matchesVideoName(item.MP4Name, job.query)
+		item.MP4Name = ""
 		items = append(items, item)
 		if len(items) == 5 {
 			break
@@ -243,7 +262,19 @@ func (s *Service) searchStatus(w http.ResponseWriter, r *http.Request, owner int
 		}
 		m.mu.Unlock()
 	}
-	write(w, 200, map[string]any{"state": out.State, "items": items})
+	// The upstream cursor includes invalid and duplicate magnets removed above.
+	write(w, 200, map[string]any{"state": out.State, "items": items, "cursor": len(out.Items)})
+}
+
+var filenameSeparators = strings.NewReplacer(" ", "", "-", "", ".", "", "_", "")
+
+func matchesVideoName(name, query string) bool {
+	q := filenameSeparators.Replace(strings.ToLower(query))
+	if q == "" || !strings.HasSuffix(strings.ToLower(name), ".mp4") {
+		return false
+	}
+	stem := filenameSeparators.Replace(strings.ToLower(name[:len(name)-4]))
+	return strings.Contains(stem, q)
 }
 
 func validResultTitle(value string) string {

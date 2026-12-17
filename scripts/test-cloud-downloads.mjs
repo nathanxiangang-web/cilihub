@@ -20,9 +20,10 @@ const browser = await chromium.launch({ executablePath: process.env.BROWSER_EXEC
 console.log("Artifacts", out);
 const api = "/api/cloud-downloads";
 const key = i => String(i).repeat(40);
-const items = ["星海漫游 · 第一季", "星海漫游 · 4K 修复版", "星海漫游 · 幕后影像", "星海漫游 · 特别篇"].map((title, i) => ({
-  title, filename: title + ".mp4", id: key(i), magnet: "magnet:?xt=urn:btih:" + key(i), size: "1.8 GB",
+const items = ["星海漫游 · 第一季", "星海漫游 · 4K 修复版", "星海漫游 · 幕后影像", "星海漫游 · 特别篇", "星海漫游 · 纪录版"].map((title, i) => ({
+  title, filename: title + ".mp4", id: key(i), magnet: "magnet:?xt=urn:btih:" + key(i), size: "1.8 GB", mp4_bytes: i === 2 || i === 4 ? 1342177280 : undefined, name_match: i === 2,
 }));
+const incoming = [items[4], items[2], items[1], items[3], items[0]];
 const file = i => ({ name: "星海漫游 第 " + (i + 1) + " 集.mp4", size: 1342177280, url: api + "/18/files/" + i });
 const playable = { id: 18, title: items[0].title, state: "ready", message: "下载完成", files: [file(0), file(1)], progress: 100 };
 const library = { ...playable, id: 0, library: true, title: items[3].title, files: [{ ...file(0), name: items[3].filename, url: "/media/library/77" }] };
@@ -41,7 +42,8 @@ try {
     if (!mobile) await page.addInitScript(() => localStorage.setItem("cilihub_theme", "light"));
     const errors = [], external = [];
     let queued, submissions = 0, searches = 0, unavailable = false, failMedia = false;
-    let resumeSearch;
+    let resumeSearch, finishSearch;
+    const holdResults = new Promise(resolve => { finishSearch = resolve; });
     const blockedSearch = new Promise(resolve => { resumeSearch = resolve; });
     let warmed = 0;
     const button = name => page.getByRole("button", { name, exact: true });
@@ -61,7 +63,7 @@ try {
       if (path === api + "/search") {
         searches++;
         if (searches === 1) await blockedSearch;
-        if (searches === 2) return send({ key: "fixture", state: "done", cached: true, items });
+        if (searches === 2) return send({ key: "fixture", state: "done", cached: true, items: incoming });
         return send({ key: "fixture" });
       }
       if (path === "/media/library/77" && req.method() === "HEAD") {
@@ -69,15 +71,25 @@ try {
         warmed++;
         return route.fulfill({ status: 204 });
       }
-      if (path === api + "/search/fixture") return send({ state: "done", items });
+      if (path === api + "/search/fixture") {
+        if (searches === 1) {
+          if (url.searchParams.get("after") === "0") return send({ state: "running", items: incoming.slice(0, 2), cursor: 2 });
+          assert.equal(url.searchParams.get("after"), "2");
+          await holdResults;
+        }
+        return send({ state: "done", items: incoming });
+      }
       const capability = { enabled: !unavailable, unavailable_reason: unavailable ? "115 私人目录不可用，请联系管理员检查目录设置。" : "" };
       if (path === api + "/matches") {
-        assert.deepEqual(req.postDataJSON().hashes, items.map(v => v.id));
+        const hashes = req.postDataJSON().hashes;
+        assert.deepEqual(hashes, incoming.slice(0, hashes.length).map(v => v.id));
+        if (hashes.length === 2) return send({ ...capability, matches: {} });
         return send({ ...capability, matches: { [key(0)]: playable, [key(1)]: progress, [key(2)]: queued, [key(3)]: library } });
       }
       if (path === api && req.method() === "POST") {
         submissions++;
         assert.equal(req.postDataJSON().magnet, items[2].magnet);
+        Object.assign(progress, { idle_minutes: 12, bytes_per_second: 0, peers: 0 });
         queued = { id: 20, title: items[2].title, state: "queued", message: "", progress: null, files: [] };
         return send({ created: submissions === 1, task: queued });
       }
@@ -105,7 +117,17 @@ try {
       assert.equal(await button("下载").count(), 0);
       await shot("instant");
       resumeSearch();
+      const results = page.getByRole("list", { name: "磁力资源" });
+      await page.getByText(/继续查找中/).waitFor();
+      await results.getByText("清单含 MP4").waitFor();
+      await results.getByText("MP4 文件名匹配").waitFor();
+      await results.getByRole("button", { name: "下载" }).first().waitFor();
+      assert.deepEqual(await results.getByRole("heading").allTextContents(), [items[2].title, items[4].title]);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await shot("partial");
+      finishSearch();
       await button("选集播放").waitFor();
+      assert.deepEqual(await results.getByRole("heading").allTextContents(), [0, 1, 2, 4].map(i => items[i].title));
       assert.equal(await button("片库播放").count(), 1);
       assert(warmed >= 1);
       await page.locator("progress").first().waitFor();
@@ -124,10 +146,12 @@ try {
       await page.getByText("正在缓冲…").waitFor({ state: "hidden" });
       await button("关闭视频").click();
       assert.equal(submissions, 0);
-      await button("下载").click();
+      await results.getByRole("button", { name: "下载", exact: true }).first().click();
       await page.getByText("排队中", { exact: true }).first().waitFor();
       assert.equal(submissions, 1);
-      Object.assign(progress, { idle_minutes: 12, bytes_per_second: 0, peers: 0 });
+      await results.getByText(/已连续 12 分钟/).waitFor();
+      assert.deepEqual(await results.getByRole("heading").allTextContents(), [0, 4, 2, 1].map(i => items[i].title));
+      await shot("stalled");
       await button("我的下载").click();
       await page.getByRole("list", { name: "下载任务" }).getByRole("listitem").nth(3).waitFor();
       await shot("library");
@@ -187,7 +211,7 @@ try {
       await shot("unavailable");
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
-      console.log("PASS", width, "MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
+      console.log("PASS", width, "incremental results, source ranking, MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
     } finally {
       await shot("final");
       if (errors.length) console.log(errors);

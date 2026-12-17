@@ -36,7 +36,11 @@ func TestMagSearchOwnerAndResults(t *testing.T) {
 			w.WriteHeader(202)
 			fmt.Fprint(w, `{"job_id":"j123","state":"running"}`)
 		case r.Method == "GET" && r.URL.Path == magJobs+"/j123/results":
-			fmt.Fprintf(w, `{"job_id":"j123","state":"done","items":[{"title":"测试影片","magnet":%q},{"magnet":%q},{"magnet":"https://example.test"}]}`, magnet, magnet)
+			if r.URL.Query().Get("after") == "0" {
+				fmt.Fprintf(w, `{"job_id":"j123","state":"running","items":[{"magnet":%q,"mp4_name":"promo.mp4","mp4_bytes":314572800},{"magnet":%q}]}`, magnet, magnet)
+				return
+			}
+			fmt.Fprintf(w, `{"job_id":"j123","state":"done","items":[{"title":"测试影片","mp4_name":"测试-影_片.mp4","mp4_bytes":314572800,"magnet":%q},{"magnet":%q},{"magnet":"https://example.test"}]}`, magnet, magnet)
 		default:
 			w.WriteHeader(404)
 		}
@@ -83,7 +87,15 @@ func TestMagSearchOwnerAndResults(t *testing.T) {
 		t.Fatal("duplicate in-flight search")
 	}
 	call("GET", path+"/"+handle.Key, "", "11", 404)
-	results := call("GET", path+"/"+handle.Key, "", "10", 200)
+	call("GET", path+"/"+handle.Key+"?after=6", "", "10", 400)
+	partial := call("GET", path+"/"+handle.Key+"?after=0", "", "10", 200)
+	if !strings.Contains(partial.Body.String(), `"cursor":2`) || strings.Contains(partial.Body.String(), "mp4_") || !strings.Contains(partial.Body.String(), `"state":"running"`) {
+		t.Fatal(partial.Body.String())
+	}
+	results := call("GET", path+"/"+handle.Key+"?after=2", "", "10", 200)
+	if !strings.Contains(results.Body.String(), `"mp4_bytes":314572800`) || !strings.Contains(results.Body.String(), `"name_match":true`) || strings.Contains(results.Body.String(), "测试-影_片.mp4") {
+		t.Fatal("bad metadata", results.Body.String())
+	}
 	var data magResponse
 	if err := json.Unmarshal(results.Body.Bytes(), &data); err != nil || data.State != "done" || len(data.Items) != 1 || data.Items[0].Title != "测试影片" {
 		t.Fatalf("incorrect normalized results: %s", results.Body)
@@ -117,5 +129,22 @@ func TestSearchLifetimeAndLimits(t *testing.T) {
 	}
 	if len(m.jobs) != 128 {
 		t.Fatal("job bound", len(m.jobs))
+	}
+}
+
+func TestMatchMP4Names(t *testing.T) {
+	for _, tc := range []struct {
+		query, name string
+		want        bool
+	}{
+		{"ab 123", "AB-123_4k.MP4", true},
+		{"AB-123", "sample.mp4", false},
+		{"---", "anything.mp4", false},
+		{"mp4", "anything.mp4", false},
+		{"demo", "demo.mkv", false},
+	} {
+		if matchesVideoName(tc.name, tc.query) != tc.want {
+			t.Error(tc)
+		}
 	}
 }
