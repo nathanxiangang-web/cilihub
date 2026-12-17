@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { prepareLibrary } from "../prepareLibrary";
 import { setOrientation } from "../rpc";
 import { api, cover, fmt, fmtTime, isMobile, isOpenListLibrary } from "../api";
 import type { Detail, Episode, Post, VideoCard } from "../types";
@@ -138,7 +139,6 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const nextId = videoIds[index + 1];
   const nextEp = epMap[nextId] || 1;
   const nextKey = `${nextId}:${nextEp}`;
-  const [primed, setPrimed] = useState("");
   const watched = time >= 1.5 && liveRef.current.id === curId && liveRef.current.ep === curEp;
 
   // Warm only the immediate neighbour after playback has actually started.
@@ -151,11 +151,10 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
     api.play(nextId, nextEp).then(({ video_url: url }) => {
       if (job.signal.aborted || document.hidden || videoRef.current?.el()?.paused || !/^\/media\/library\/\d+$/.test(url)) return;
       setPlayUrls(m => ({ ...m, [nextKey]: url }));
-      if (isDesktop) setPrimed(nextKey);
-      else return fetch(url + "?prepare=1", { method: "HEAD", cache: "no-store", redirect: "manual", signal: job.signal });
+      return prepareLibrary(url, job.signal);
     }).catch(() => { /* A normal play request can still succeed. */ });
     return () => job.abort();
-  }, [active, fs, kind, watched, nextId, nextEp, nextKey, isDesktop]);
+  }, [active, fs, kind, watched, nextId, nextEp, nextKey]);
 
   /* 观看进度：onTime 里每 5 秒落一次；拖动进度条期间忽略底层 timeupdate 防止进度条回跳 */
   const onTimeTick = (t: number) => {
@@ -868,15 +867,13 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
         style={{ right: isDesktop && panel ? 372 : 0, transition: "right .3s cubic-bezier(.2,0,0,1)" }}>
         {videoIds.map((vid, i) => {
           const isActive = i === index;
-          const prime = active && !fs && i === index + 1 && primed === nextKey;
-          const slideUrl = isActive ? playUrl : prime ? playUrls[nextKey] : "";
           return (
             <section
               key={vid}
               style={!isActive && fs ? { display: "none" } : openListLayout ? { paddingBottom: openListBottom } : undefined}
               className={`relative w-full h-full snap-start snap-always ${fs && isActive ? "" : "overflow-hidden"} ${openListLayout ? "openlist-feed-slide" : ""}`}>
-              {slideUrl ? (
-                <div inert={!isActive} className={openListLayout ? "openlist-video-stage" : rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")}>
+              {isActive && playUrl ? (
+                <div className={openListLayout ? "openlist-video-stage" : rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")}>
                   <div
                     className="absolute inset-0 overflow-hidden"
                     style={{ touchAction: fs || zoom.scale > 1.05 ? "none" : "pan-y" }}
@@ -890,13 +887,13 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     onPointerCancel={(e) => onUp(e, true)}
                     onLostPointerCapture={(e) => onUp(e, true)}>
                     <VideoSurface
-                      ref={isActive ? videoRef : undefined}
-                      src={slideUrl}
-                      poster={fs || !isActive ? undefined : posterUrl}
-                      autoPlay={isActive}
-                      active={active && isActive}
-                      diagnosticContext={{ active: active && isActive, view: mode, kind, video_id: vid, episode: epMap[vid] || 1 }}
-                      muted={!isActive || muted}
+                      ref={videoRef}
+                      src={playUrl}
+                      poster={fs ? undefined : posterUrl}
+                      autoPlay
+                      active={active}
+                      diagnosticContext={{ active, view: mode, kind, video_id: curId, episode: curEp }}
+                      muted={muted}
                       volume={volume}
                       rate={effRate}
                       fit={effectiveFit}
@@ -905,18 +902,17 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       panY={zoom.y}
                       isGesturing={zoom.gesturing}
                       onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
-                      onTime={isActive ? onTimeTick : undefined}
-                      onDuration={isActive ? onDurationTick : undefined}
-                      onSize={isActive ? (w, h) => setVsize({ w, h }) : undefined}
+                      onTime={onTimeTick}
+                      onDuration={onDurationTick}
+                      onSize={(w, h) => setVsize({ w, h })}
                       onPlaying={() => { setPaused(false); setWaiting(false); setErr(""); }}
-                      onPause={isActive ? () => setPaused(true) : undefined}
-                      onWaiting={isActive ? () => setWaiting(true) : undefined}
+                      onPause={() => setPaused(true)}
+                      onWaiting={() => setWaiting(true)}
                       onEnded={() => { const next = episodes.find((e) => e.ep_num === curEp + 1); if (next) pickEp(next.ep_num); }}
-                      onError={isActive ? setErr : undefined}
+                      onError={(m) => setErr(m)}
                     />
                   </div>
 
-                  {isActive && <>
                   {/* 横拖定位浮层 */}
                   {!isDesktop && scrub && (
                     <div className="absolute inset-0 z-30 flex flex-col items-center justify-center pointer-events-none" style={{ background: "rgba(0,0,0,.25)" }}>
@@ -1037,7 +1033,6 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       </div>
                     </>
                   )}
-                  </>}
                 </div>
               ) : (
                 <div className="absolute inset-0">

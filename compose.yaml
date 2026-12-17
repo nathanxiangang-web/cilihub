@@ -28,6 +28,7 @@ services:
       OPENLIST_ORIGIN: "${OPENLIST_ORIGIN:?set the OpenList HTTPS origin}"
       OPENLIST_FOLDER: "${OPENLIST_FOLDER:-/影视}"
       OPENLIST_CDN_HOST: "${OPENLIST_CDN_HOST:-cdnfhnfile.115cdn.net}"
+      CILIHUB_OPENLIST_LINKS: "${CILIHUB_OPENLIST_LINKS:-0}"
       OPENLIST_CREDENTIALS_FILE: /run/secrets/openlist.json
       CILIHUB_DATABASE_URL: "${CILIHUB_DATABASE_URL:-postgres://cilihub:cilihub@db:5432/cilihub?sslmode=disable}"
       CILIHUB_ADMIN_USER: "${CILIHUB_ADMIN_USER:-admin}"

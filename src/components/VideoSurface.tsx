@@ -290,21 +290,6 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
 
-  // A primed neighbour reuses its media element on activation.
-  const previouslyPrimed = useRef(!autoPlay);
-  useEffect(() => {
-    const video = videoRef.current;
-    if (previouslyPrimed.current && libraryVideo && active && autoPlay && video) {
-      if (video.error) direct.retry();
-      else if (!video.readyState) activity.play("prepared_video", true);
-      else {
-        lastSizeRef.current = { w: 0, h: 0 };
-        reportSizeAndDuration(video);
-      }
-    }
-    previouslyPrimed.current = !autoPlay;
-  }, [active, autoPlay, src, libraryVideo]);
-
   useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
   useEffect(() => { if (videoRef.current) videoRef.current.volume = volume; }, [volume]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate]);

@@ -3,6 +3,7 @@ package filmcatalog
 import (
 	"context"
 	"errors"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -104,6 +105,10 @@ func (c *catalog) scan(ctx context.Context) ([]store.ScannedFile, error) {
 		return nil, errors.New("OpenList 公开目录不能指向私人云下载目录")
 	}
 	result := make([]store.ScannedFile, 0)
+	var signs map[string]string
+	if os.Getenv("CILIHUB_OPENLIST_LINKS") == "1" {
+		signs = make(map[string]string)
+	}
 	queue := []string{c.root}
 	seen := map[string]bool{c.root: true}
 	for len(queue) > 0 {
@@ -146,9 +151,15 @@ func (c *catalog) scan(ctx context.Context) ([]store.ScannedFile, error) {
 				if !isVideo(item.Name) || (store.IsCloudCollectorPath(fullPath) && !strings.EqualFold(path.Ext(item.Name), ".mp4")) {
 					continue
 				}
+				if signs != nil && item.Sign != "" {
+					signs[fullPath] = item.Sign
+				}
 				result = append(result, store.ScannedFile{Path: fullPath, Name: item.Name, Size: item.Size})
 			}
 		}
+	}
+	if client, ok := c.source.(*openList); ok && signs != nil {
+		client.indexDownloads(ctx, signs)
 	}
 	slices.SortFunc(result, func(a, b store.ScannedFile) int {
 		return strings.Compare(a.Path, b.Path)

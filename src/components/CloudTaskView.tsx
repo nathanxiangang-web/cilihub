@@ -1,4 +1,5 @@
 import { ICheck, IClock, IInfo, IPlayF } from "../icons";
+import { prepareLibrary } from "../prepareLibrary";
 import { isActive, type CloudTask } from "../cloudDownloadsApi";
 
 export const action = "inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-(--r-ctl) px-3.5 text-sm font-semibold pressable disabled:opacity-50";
@@ -40,7 +41,7 @@ export function TaskStatus({ task }: { task: CloudTask }) {
 // A preparation only resolves the redirect. The server never sends video bytes for HEAD.
 export function preparePlayback(task: CloudTask) {
   if (!task.library || !task.files[0] || document.hidden) return;
-  void fetch(task.files[0].url + "?prepare=1", { method: "HEAD", redirect: "manual", cache: "no-store" }).catch(() => {});
+  void prepareLibrary(task.files[0].url);
 }
 
 export function PlayButton({ task, onPlay }: { task: CloudTask; onPlay: (task: CloudTask) => void }) {

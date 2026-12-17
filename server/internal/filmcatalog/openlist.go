@@ -20,19 +20,21 @@ type credentials struct {
 }
 
 type openList struct {
-	origin string
-	creds  credentials
-	client *http.Client
-	mu     sync.Mutex
-	token  string
+	origin    string
+	creds     credentials
+	client    *http.Client
+	mu        sync.Mutex
+	token     string
+	linksMu   sync.RWMutex
+	downloads map[string]listedDownload
 }
 
 type entry struct {
 	Name string `json:"name"`
+	Sign string `json:"sign"`
 	Dir  bool   `json:"is_dir"`
 	Size int64  `json:"size"`
 }
-
 
 type link struct {
 	URL string `json:"raw_url"`
@@ -96,12 +98,17 @@ type openListStatus int
 
 func (s openListStatus) Error() string { return fmt.Sprintf("OpenList 状态 %d", s) }
 
-func (o *openList) post(ctx context.Context, endpoint string, input, output any, token, userAgent string) error {
-	body, err := json.Marshal(input)
-	if err != nil {
-		return err
+func (o *openList) request(ctx context.Context, endpoint string, input, output any, token, userAgent string) error {
+	method := http.MethodGet
+	var body io.Reader
+	if input != nil {
+		payload, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		method, body = http.MethodPost, bytes.NewReader(payload)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.origin+endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, o.origin+endpoint, body)
 	if err != nil {
 		return err
 	}
@@ -145,7 +152,7 @@ func (o *openList) session(ctx context.Context, expired string) (string, error) 
 	var result struct {
 		Token string `json:"token"`
 	}
-	if err := o.post(ctx, "/api/auth/login", o.creds, &result, "", ""); err != nil {
+	if err := o.request(ctx, "/api/auth/login", o.creds, &result, "", ""); err != nil {
 		return "", err
 	}
 	if result.Token == "" {
@@ -160,7 +167,7 @@ func (o *openList) read(ctx context.Context, endpoint string, input, output any,
 	if err != nil {
 		return err
 	}
-	err = o.post(ctx, endpoint, input, output, token, userAgent)
+	err = o.request(ctx, endpoint, input, output, token, userAgent)
 	if !errors.Is(err, openListStatus(http.StatusUnauthorized)) {
 		return err
 	}
@@ -168,7 +175,7 @@ func (o *openList) read(ctx context.Context, endpoint string, input, output any,
 	if err != nil {
 		return err
 	}
-	return o.post(ctx, endpoint, input, output, token, userAgent)
+	return o.request(ctx, endpoint, input, output, token, userAgent)
 }
 
 func (o *openList) list(ctx context.Context, path string) ([]entry, error) {
@@ -195,6 +202,7 @@ func (o *openList) link(ctx context.Context, path, userAgent string) (link, erro
 	err := o.read(ctx, "/api/fs/get", map[string]string{"path": path}, &item, userAgent)
 	return item, err
 }
+
 type TestResult struct {
 	OK        bool   `json:"ok"`
 	Status    int    `json:"status"`

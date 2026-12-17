@@ -63,8 +63,8 @@ try {
       if (path === "/media/library/100") {
         nextPrepared = true;
         if (req.method() === "HEAD") {
-          assert(mobile && url.searchParams.has("prepare"));
-          return route.fulfill({ status: 204 });
+          assert(url.searchParams.has("prepare"));
+          return route.fulfill({ status: 204, headers: { "X-OpenList-Origin": new URL(origin).origin.replace("http:", "https:") } });
         }
       }
       if (path === "/media/library/101") return route.fulfill({ status: 403 });
@@ -130,11 +130,8 @@ try {
       assert.equal(attempts, 2);
       await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 2);
       assert(nextPrepared);
-      if (mobile) assert.equal(await page.locator("video").count(), 1);
-      else await page.waitForFunction(() => {
-        const v = document.querySelectorAll("video")[1];
-        return v && v.paused && v.readyState >= 1 && !v.currentTime;
-      });
+      assert.equal(await page.locator("video").count(), 1);
+      assert.equal(await page.locator('link[rel="preconnect"][data-openlist]').count(), 1);
       const advance = () => page.locator(".snap-y").first().evaluate(el => { el.scrollTop += el.clientHeight; });
       await advance();
       await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>

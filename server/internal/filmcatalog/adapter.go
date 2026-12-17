@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -407,10 +408,30 @@ func (a *Adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check visibility, presence and the current path on every request, even for a hit.
+	preparing := r.Method == http.MethodHead && r.URL.Query().Get("prepare") == "1"
+	if client, ok := src.(*openList); ok {
+		if target := client.listedURL(ref.Path); target != "" {
+			if preparing {
+				// Return only the origin for preconnect. Never expose a file signature on hover.
+				w.Header().Set("X-OpenList-Origin", client.origin)
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.Header().Set("Content-Length", "0")
+				w.Header().Set("Location", target)
+				w.WriteHeader(http.StatusFound)
+			}
+			return
+		}
+		// A cold catalog should not issue speculative provider requests.
+		if preparing && os.Getenv("CILIHUB_OPENLIST_LINKS") == "1" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	key := linkKey{src: src, host: cdnHost, file: id, path: ref.Path, ua: r.UserAgent()}
 	direct, err := a.links.resolve(r.Context(), key, r.URL.Query().Get("fresh") == "1")
 	if err == nil {
-		if r.Method == http.MethodHead && r.URL.Query().Get("prepare") == "1" {
+		if preparing {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
