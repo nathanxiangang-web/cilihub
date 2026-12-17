@@ -184,7 +184,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     api.boot()
       .then((r) => {
-        if (r.user && (r.user as User).id) setUser(r.user as User);
+        if (r.user && (r.user as User).id) {
+          setUser(r.user as User);
+          // A protected action may have opened the login dialog before boot returned.
+          setLoginOpen(false);
+        }
         if (typeof r.strict_security === "boolean") {
           setStrictSecurityState(r.strict_security);
           setHtmlStrictSecurity(r.strict_security);

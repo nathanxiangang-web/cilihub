@@ -42,7 +42,8 @@ try {
     if (!mobile) await page.addInitScript(() => localStorage.setItem("cilihub_theme", "light"));
     const errors = [], external = [];
     let queued, submissions = 0, searches = 0, unavailable = false, failMedia = false;
-    let resumeSearch, finishSearch;
+    let resumeSearch, finishSearch, restoreSession;
+    const pendingBoot = new Promise(resolve => { restoreSession = resolve; });
     const holdResults = new Promise(resolve => { finishSearch = resolve; });
     const blockedSearch = new Promise(resolve => { resumeSearch = resolve; });
     let warmed = 0;
@@ -54,6 +55,7 @@ try {
       if (url.origin !== new URL(origin).origin) { external.push(url.hostname); return route.abort(); }
       assert(!/\/assets\/hls[.-]/.test(path), "MP4 view loaded the HLS engine");
       const send = json => route.fulfill({ json });
+      if (path === "/rpc/app_boot") await pendingBoot;
       if (path === "/rpc/app_boot") return send({ logged_in: true, user: { id: 7, username: "Ocean", nickname: "Ocean" } });
       if (path === "/rpc/api_feed") return send({ items: [{ id: 99, title: "回归测试" }], pagination: { pages: 1, total: 1 } });
       if (path === "/rpc/api_play") return send({ video_url: "/media/library/99" });
@@ -106,13 +108,17 @@ try {
       return route.continue();
     });
     try {
-      await page.goto(origin);
+      await page.goto(origin, { waitUntil: "domcontentloaded" });
       await button("重新加载").first().click();
       await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>
         v.currentSrc.endsWith("/media/library/99?fresh=1") && v.readyState >= 2 && v.currentTime > .2));
       await button("搜索").first().click();
       await page.getByLabel("搜索关键词").fill("星海漫游");
       await button("搜索磁力").click();
+      await page.getByPlaceholder("密码", { exact: true }).waitFor();
+      assert.equal(searches, 0);
+      restoreSession();
+      await page.getByPlaceholder("密码", { exact: true }).waitFor({ state: "hidden" });
       await button("片库播放").waitFor();
       assert.equal(await button("下载").count(), 0);
       await shot("instant");
@@ -211,7 +217,7 @@ try {
       await shot("unavailable");
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
-      console.log("PASS", width, "incremental results, source ranking, MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
+      console.log("PASS", width, "late session restore, incremental results, source ranking, MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
     } finally {
       await shot("final");
       if (errors.length) console.log(errors);
