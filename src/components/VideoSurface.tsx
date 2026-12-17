@@ -81,39 +81,17 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     const dur = v.duration && Number.isFinite(v.duration) ? v.duration : 0;
     const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, t)) : Math.max(0, t);
     const source = typeof sourceOrAutoResume === "string" ? sourceOrAutoResume : "handle";
-    const autoResume = typeof sourceOrAutoResume === "boolean" ? sourceOrAutoResume : !v.paused;
-
+    if (!activity.isActive()) return;
     requestSeek(target, source);
-    onWaiting?.();
-    if (hlsRef.current) {
-      try {
-        hlsRef.current.startLoad(target);
-      } catch { /* ignore */ }
-    }
-
+    if (!v.paused) onWaiting?.();
     try {
+      // The media element and HLS already follow currentTime. A second startLoad
+      // overrides buffering suspension; a delayed play() can undo a user's pause.
       v.currentTime = target;
       trace("seek.assigned", { target, source });
+      if (sourceOrAutoResume === true && v.paused) activity.play("explicit_seek");
     } catch (e) {
       trace("seek.rejected", { error_name: (e as Error).name });
-    }
-
-    if (autoResume && activity.isActive()) {
-      const resumeOnce = () => {
-        v.removeEventListener("seeked", resumeOnce);
-        v.removeEventListener("canplay", resumeOnce);
-        if (activity.isActive()) v.play().catch(() => {});
-      };
-      v.addEventListener("seeked", resumeOnce, { once: true });
-      v.addEventListener("canplay", resumeOnce, { once: true });
-      // 兜底：若 350ms 内已经就绪则直接播
-      window.setTimeout(() => {
-        if (v.readyState >= 2 && v.paused && activity.isActive()) {
-          v.removeEventListener("seeked", resumeOnce);
-          v.removeEventListener("canplay", resumeOnce);
-          v.play().catch(() => {});
-        }
-      }, 350);
     }
   };
 
@@ -388,7 +366,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           reportSizeAndDuration(e.target as HTMLVideoElement);
           if (activity.isActive()) onPlaying?.();
         }}
-        onSeeking={() => onWaiting?.()}
+        onSeeking={e => { if (!e.currentTarget.paused) onWaiting?.(); }}
         onSeeked={() => {
           const v = videoRef.current;
           if (v && !v.paused && activity.isActive()) onPlaying?.();

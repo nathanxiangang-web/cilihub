@@ -82,11 +82,11 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const querying = submitted.length > 0;
 
   return (
-    <div className="absolute inset-0 bg-bg flex flex-col">
+    <div inert={!active} aria-hidden={!active} className="absolute inset-0 bg-bg flex flex-col">
       {/* 搜索栏 */}
-      <div className="shrink-0 px-4 pb-3 flex items-center gap-2.5" style={{ paddingTop: "calc(var(--sat, 0px) + 12px)" }}>
-        <form className="flex-1 flex items-center gap-2 h-11 rounded-(--r-ctl) bg-s3 px-3.5 focus-within:bg-s4 transition-colors"
-          onSubmit={(e) => { e.preventDefault(); submit(q); }}>
+      <div className={`shrink-0 px-4 pb-3 flex items-center gap-2.5 ${isOpenListLibrary ? "mx-auto w-full max-w-[50rem]" : ""}`} style={{ paddingTop: "calc(var(--sat, 0px) + 12px)" }}>
+        <form className="min-w-0 flex-1 flex items-center gap-2 h-11 rounded-(--r-ctl) bg-s3 px-3.5 focus-within:bg-s4 transition-colors"
+          onSubmit={(e) => { e.preventDefault(); if (showMagnet) { if (!magnetRunning) submitMagnet(); } else submit(q); }}>
           <ISearch size={17} className="text-mut shrink-0" />
           <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)}
             aria-label="搜索关键词" placeholder={isOpenListLibrary ? "输入视频文件名、片名或资源编号…" : "搜索短剧、作者、题材…"}
@@ -97,6 +97,8 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
           className={`shrink-0 rounded-(--r-ctl) px-3 py-2 text-sm font-semibold pressable disabled:opacity-60 ${showMagnet ? "bg-primary text-on-primary" : "bg-s3 text-on"}`}>
           {magnetRunning ? "搜索中…" : "搜索磁力"}
         </button>}
+        {showMagnet && <button type="button" className="shrink-0 min-h-10 px-1 text-sm text-primary pressable"
+          onClick={() => { if (q.trim()) submit(q); else { setMagnetQuery(undefined); inputRef.current?.focus(); } }}>搜片库</button>}
         {!isOpenListLibrary && <button onClick={() => push({ kind: "ranks" })} aria-label="排行榜"
           className="w-11 h-11 rounded-(--r-sm) flex items-center justify-center bg-primary text-on-primary pressable elev-2">
           <ITrophy size={19} />
@@ -111,7 +113,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
               <p className="mt-2 text-sm text-mut">在上方输入片名或资源编号，再点击「搜索磁力」。</p>
             </section>
           ) : user ? (
-            <MagnetSearch key={`${user.id}:${magnetQuery.id}`} query={magnetQuery.term} onRunningChange={setMagnetRunning} />
+            <MagnetSearch active={active} key={`${user.id}:${magnetQuery.id}`} query={magnetQuery.term} onRunningChange={setMagnetRunning} />
           ) : (
             <section className="rounded-(--r-lg) bg-s1 p-4" aria-label="磁力搜索">
               <h2 className="text-sm font-semibold">磁力搜索</h2>

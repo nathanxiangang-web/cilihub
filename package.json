@@ -7,6 +7,7 @@
   "scripts": {
     "build": "tsc --noEmit && tsc --project tsconfig.tests.json && pnpm run build:web",
     "build:web": "node scripts/build-web.mjs --build",
+    "test:cloud": "node scripts/test-cloud-downloads.mjs",
     "test:playback": "node scripts/test-playback.mjs",
     "test:api-loading": "node scripts/test-api-loading.mjs"
   },

@@ -103,6 +103,7 @@ function AppBody() {
   /* 全局键盘 */
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       const t = e.target as HTMLElement;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
         if (e.key === "Escape") t.blur();
@@ -180,6 +181,7 @@ function ShellInner({ collapsed, theater }: { collapsed: boolean; theater: boole
 
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       const t = e.target as HTMLElement;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
         if (e.key === "Escape") t.blur();

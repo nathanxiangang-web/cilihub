@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { cloudEndpoint, cloudRequest, queueCloudDownload } from "../cloudDownloadsApi";
+import { cloudEndpoint, cloudRequest, queueCloudDownload, type CloudTask, type Matches } from "../cloudDownloadsApi";
+import { useCloudTasks } from "../useCloudTasks";
+import { useStore } from "../store";
+import { ICloudDownload, IDownload, IRefresh } from "../icons";
+import CloudPlayer from "./CloudPlayer";
+import { action, PlayButton, TaskStatus } from "./CloudTaskView";
 
 type Hit = { id: string; title: string; filename: string; magnet: string; size: string };
 type SearchStatus = { state: string; items: Hit[] };
 
-export default function MagnetSearch({ query, onRunningChange }: {
+export default function MagnetSearch({ query, active, onRunningChange }: {
+  active: boolean;
   query: string;
   onRunningChange: (running: boolean) => void;
 }) {
@@ -12,7 +18,12 @@ export default function MagnetSearch({ query, onRunningChange }: {
   const [searched, setSearched] = useState(false);
   const [items, setItems] = useState<Hit[]>([]);
   const [notice, setNotice] = useState("");
-  const [added, setAdded] = useState<Set<string>>(new Set());
+  const { push } = useStore();
+  const [player, setPlayer] = useState<CloudTask>();
+  const [queued, setQueued] = useState<Record<string, CloudTask>>({});
+  const hashes = items.map(hit => hit.id).join(",");
+  const { data, error, refresh } = useCloudTasks<Matches>(active, hashes ? "matches:" + hashes : "");
+  useEffect(() => { if (!active) setPlayer(undefined); }, [active]);
   const [queueNotice, setQueueNotice] = useState("");
   const [queueing, setQueueing] = useState<string>();
   const submission = useRef<AbortController | null>(null);
@@ -52,8 +63,9 @@ export default function MagnetSearch({ query, onRunningChange }: {
         }
       }
     }
-    void search();
+    const start = window.setTimeout(() => void search(), 0);
     return () => {
+      window.clearTimeout(start);
       job.abort();
       submission.current?.abort();
       onRunningChange(false);
@@ -61,7 +73,7 @@ export default function MagnetSearch({ query, onRunningChange }: {
   }, [query, onRunningChange]);
 
   async function choose(item: Hit) {
-    if (submission.current || added.has(item.id)) return;
+    if (submission.current || !data?.enabled || data.matches[item.id] || queued[item.id]) return;
     const job = new AbortController();
     submission.current = job;
     setQueueing(item.id);
@@ -69,8 +81,9 @@ export default function MagnetSearch({ query, onRunningChange }: {
     try {
       const result = await queueCloudDownload(item.magnet, item.title, job.signal);
       if (job.signal.aborted) return;
-      setAdded(prev => new Set(prev).add(item.id));
-      setQueueNotice(result.created ? "已加入我的云下载，过几分钟可在我的任务里查看进度。" : "这个资源已在我的云下载中。");
+      setQueued(prev => ({ ...prev, [item.id]: result.task }));
+      refresh();
+      setQueueNotice(result.created ? "已加入云下载，进度会自动更新。" : "已找到现有任务，无需重复提交。");
     } catch (error) {
       if (!job.signal.aborted) setQueueNotice(error instanceof Error ? error.message : "加入云下载失败");
     } finally {
@@ -79,27 +92,42 @@ export default function MagnetSearch({ query, onRunningChange }: {
     }
   }
 
-  return <section className="mb-4 rounded-(--r-lg) bg-s1 p-4 sm:p-5" aria-label="磁力搜索结果">
-    <h2 className="break-all text-sm font-semibold">「{query}」的磁力结果</h2>
-    {running && <p className="mt-2 text-xs text-mut" role="status">正在逐条查询资源，结果会陆续出现。</p>}
-    {notice && <p className="mt-2 text-sm text-mut" role="status">{notice}</p>}
-    {searched && items.length===0 && <p className="mt-2 text-sm text-mut">没有找到符合条件的资源。</p>}
-    {!!items.length && <ul className="mt-3 grid gap-2">
-      {items.map(item => (
-        <li key={item.id} className="flex flex-wrap items-center gap-2 rounded-(--r-ctl) bg-s3 p-3">
-          <div className="min-w-0 flex-1 break-all">
-            <div className="text-sm font-semibold">{item.title}</div>
-            {item.filename && item.filename!==item.title && <div className="mt-1 text-xs text-mut">{item.filename}</div>}
-            {item.size && <div className="mt-1 text-xs text-mut">{item.size}</div>}
+  return <section className="mx-auto mb-4 max-w-3xl" aria-label="磁力搜索结果">
+    <header className="mb-3 flex items-center justify-between gap-3 pt-2">
+      <div className="min-w-0">
+        <h2 className="truncate text-lg font-bold">{query}</h2>
+        <p className="mt-1 text-[13px] text-mut" role="status">
+          {running ? "正在搜索磁力" : "磁力结果"} · {items.length} 条
+          {running && <span className="ml-2 inline-block h-2 w-2 animate-pulse rounded-full bg-primary" />}
+        </p>
+      </div>
+      <button className={action + " bg-s3 text-on"} onClick={() => push({ kind: "cloud" })}><ICloudDownload size={18} />我的下载</button>
+    </header>
+    {notice && <p className="mb-3 text-sm text-mut" role="status">{notice}</p>}
+    {searched && !items.length && <p className="rounded-(--r-lg) bg-s1 px-4 py-8 text-center text-sm text-mut">未找到可用视频，试试更短的片名或资源编号。</p>}
+    {running && items.length === 0 && <p className="rounded-(--r-lg) bg-s1 p-4 text-sm text-mut">正在核对文件名和大小，找到的结果会逐条显示。</p>}
+    {queueNotice && <p className="mb-3 text-sm" role="status">{queueNotice}</p>}
+    {(error || (data?.unavailable_reason && items.some(item => !data.matches[item.id]))) && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-(--r-md) bg-s1 px-3 py-2 text-sm text-amber" role="alert">
+      {error || data?.unavailable_reason}
+      <button type="button" className={action + " text-on"} onClick={refresh}><IRefresh size={15} />刷新</button>
+    </div>}
+    <ul className="divide-y divide-on/10 rounded-(--r-lg) bg-s1">
+      {items.map(item => {
+        const task = data?.matches[item.id] || queued[item.id];
+        return <li key={item.id} className="flex items-center gap-3 p-4 sm:gap-5 sm:p-5">
+          <div className="min-w-0 flex-1">
+            <h3 className="break-all text-[15px] font-semibold leading-6">{item.title}</h3>
+            {item.filename && item.filename.replace(/\.mp4$/i, "") !== item.title && <p className="mt-1 break-all text-[13px] text-mut">{item.filename}</p>}
+            {task ? <TaskStatus task={task} /> : <p className="mt-1 text-[13px] text-mut">{item.size || "大小未知"} · MP4</p>}
           </div>
-          <button type="button" disabled={!!queueing || added.has(item.id)}
-            className="rounded-(--r-ctl) bg-s1 px-3 py-2 text-xs font-semibold text-on pressable disabled:opacity-50"
-            onClick={() => void choose(item)}>
-            {added.has(item.id) ? "已加入" : queueing === item.id ? "提交中…" : "加入我的云下载"}
-          </button>
-        </li>
-      ))}
-    </ul>}
-    {queueNotice && <p className="mt-3 text-sm text-mut" role="status">{queueNotice}</p>}
+          {task ? <PlayButton task={task} onPlay={setPlayer} /> :
+            <button type="button" disabled={!!queueing || !data?.enabled || !!error}
+              className={action + " bg-primary text-on-primary"} onClick={() => void choose(item)}>
+              <IDownload size={16} />{queueing === item.id ? "提交中" : "下载"}
+            </button>}
+        </li>;
+      })}
+    </ul>
+    {active && player && <CloudPlayer task={player} onClose={() => setPlayer(undefined)} />}
   </section>;
 }

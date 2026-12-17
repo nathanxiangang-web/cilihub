@@ -572,3 +572,8 @@ html.theme-light .article-body { color: rgba(20,24,30,.82); }
 .hg-tabbar button:focus-visible,
 .hg-player-ui button:focus,
 .hg-player-ui button:focus-visible { outline: none; }
+
+.cloud-progress { appearance: none; background: var(--p-s4); }
+.cloud-progress::-webkit-progress-bar { background: var(--p-s4); }
+.cloud-progress::-webkit-progress-value { background: var(--p-primary); border-radius: inherit; }
+.cloud-progress::-moz-progress-bar { background: var(--p-primary); border-radius: inherit; }

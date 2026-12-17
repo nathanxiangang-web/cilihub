@@ -106,8 +106,12 @@ func (s *Store) CloudTask(owner, id int64) (CloudTask, error) {
 	return scanCloud(s.db.QueryRow(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND id=$2`, owner, id))
 }
 
-func (s *Store) CloudTasks(owner, before int64) ([]CloudTask, error) {
-	return s.cloudRows(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND ($2=0 OR id<$2) ORDER BY id DESC LIMIT 100`, owner, before)
+func (s *Store) CloudMatches(owner int64, hashes []string) ([]CloudTask, error) {
+	return s.cloudRows(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND owner_id>0 AND info_hash=ANY($2::text[])`, owner, hashes)
+}
+
+func (s *Store) CloudTasks(owner, before int64, states []string) ([]CloudTask, error) {
+	return s.cloudRows(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND ($2=0 OR id<$2) AND ($3::text[] IS NULL OR state=ANY($3::text[])) ORDER BY id DESC LIMIT 101`, owner, before, states)
 }
 
 func (s *Store) PendingCloud(collectorEnabled, privateEnabled bool) ([]CloudTask, error) {
@@ -124,7 +128,7 @@ func (s *Store) pendingCloudAt(collectorEnabled, privateEnabled bool, at time.Ti
 			(SELECT count(*) FROM cloud_tasks WHERE owner_id=0 AND collector_started_at >= $3) < $4))
 			OR (owner_id>0 AND $2))
 		AND (owner_id<>0 OR state<>'uncertain' OR updated_at<now()-interval '10 minutes')
-        AND (state<>'queued' OR message<>'等待 115 创建下载目录' OR updated_at<now()-interval '10 minutes')
+        AND (state<>'queued' OR message NOT IN ('等待 115 创建下载目录','私人目录待恢复') OR updated_at<now()-interval '10 minutes')
 		AND state IN ('queued','submitting','provider_queued','downloading','indexing','publishing','uncertain')
 	), batch AS (
 		(SELECT * FROM active WHERE state='queued' ORDER BY updated_at,id LIMIT 1)

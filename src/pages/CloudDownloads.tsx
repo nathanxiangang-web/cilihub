@@ -1,130 +1,128 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { IClose, ICloudDownload } from "../icons";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { IBack, ICloudDownload, IInfo, ILink, IRefresh } from "../icons";
 import { useStore } from "../store";
-import { cloudEndpoint as endpoint, cloudRequest as request, queueCloudDownload } from "../cloudDownloadsApi";
+import { isActive, queueCloudDownload, type CloudList, type CloudTask } from "../cloudDownloadsApi";
+import { useCloudTasks } from "../useCloudTasks";
+import CloudPlayer from "../components/CloudPlayer";
+import { action, PlayButton, TaskStatus } from "../components/CloudTaskView";
 
-type CloudFile = { name: string; size: number; url: string };
-type CloudTask = { id: number; title: string; state: string; message: string; progress: number | null; files: CloudFile[] };
-type CloudList = { tasks: CloudTask[]; enabled: boolean };
-
-const terminal = new Set(["ready", "failed", "no_mp4"]);
-const button = "rounded-(--r-ctl) bg-s3 px-4 py-2 text-sm font-semibold text-on pressable disabled:opacity-50";
+const filters = [
+  ["all", "全部", "还没有下载任务"],
+  ["active", "进行中", "当前没有进行中的任务"],
+  ["ready", "可播放", "还没有可播放的视频"],
+  ["issue", "异常", "没有异常任务"],
+] as const;
+type Filter = typeof filters[number][0];
 
 function PrivateDownloads({ active }: { active: boolean }) {
-  const [data, setData] = useState<CloudList>();
-  const [cursor, setCursor] = useState(0);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [cursors, setCursors] = useState<number[]>([0]);
+  const cursor = cursors[cursors.length - 1];
+  const [submitted, setSelected] = useState<CloudTask>();
+  const focus = submitted ? "&focus=" + submitted.id : "";
+  const { data, error, loading, refresh } = useCloudTasks<CloudList>(active, `?before=${cursor}&filter=${filter}${focus}`);
   const [magnet, setMagnet] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [listError, setListError] = useState("");
-  const [file, setFile] = useState<CloudFile>();
-  const [videoError, setVideoError] = useState(false);
-  const listing = useRef<AbortController | null>(null);
+  const [player, setPlayer] = useState<CloudTask>();
   const submitting = useRef<AbortController | null>(null);
-
-  const refresh = useCallback(async (before: number) => {
-    listing.current?.abort();
-    const job = new AbortController();
-    listing.current = job;
-    try {
-      const list = await request<CloudList>(`${endpoint}?before=${before}`, { signal: job.signal });
-      if (!job.signal.aborted) { setData(list); setListError(""); }
-    } catch (error) {
-      if (!job.signal.aborted) setListError(error instanceof Error ? error.message : "任务读取失败");
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!active) return;
-    void refresh(cursor);
-    const timer = window.setInterval(() => void refresh(cursor), 12000);
-    return () => { window.clearInterval(timer); listing.current?.abort(); };
-  }, [active, cursor, refresh]);
   useEffect(() => () => submitting.current?.abort(), []);
-  useEffect(() => { if (!active) setFile(undefined); }, [active]);
+  useEffect(() => { if (!active) setPlayer(undefined); }, [active]);
 
-  async function enqueue(link: string, title?: string) {
-    if (!data?.enabled || submitting.current || !link.trim()) return false;
+  function chooseFilter(key: Filter) {
+    setFilter(key);
+    setCursors([0]);
+    setSelected(undefined);
+    setNotice("");
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!data?.enabled || submitting.current || !magnet.trim()) return;
     const job = new AbortController();
     submitting.current = job;
     setBusy(true);
     setNotice("");
     try {
-      const result = await queueCloudDownload(link, title, job.signal);
-      if (job.signal.aborted) return false;
-      setNotice(result.created ? "已登记任务，115 下载需要时间，过几分钟后再来刷新。" : "这条磁力链接已有任务，进度可在列表查看。");
-      if (cursor === 0) void refresh(0);
-      else setCursor(0);
-      return true;
-    } catch (error) {
-      if (!job.signal.aborted) setNotice(error instanceof Error ? error.message : "提交失败");
-      return false;
+      const { task, created } = await queueCloudDownload(magnet.trim(), undefined, job.signal);
+      if (job.signal.aborted) return;
+      chooseFilter("all");
+      setSelected(task);
+      setMagnet("");
+      setNotice(created ? "已加入下载队列" : "已找到相同链接的任务，无需再次下载");
+      refresh();
+    } catch (e) {
+      if (!job.signal.aborted) setNotice(e instanceof Error ? e.message : "提交失败");
     } finally {
-      if (submitting.current === job) submitting.current = null;
+      submitting.current = null;
       if (!job.signal.aborted) setBusy(false);
     }
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (await enqueue(magnet)) setMagnet("");
-  }
-
+  const tasks = data?.tasks ?? [];
+  // A resubmitted link can belong to a much older page.
+  const selected = data?.focused ?? submitted;
+  const outside = selected && !tasks.some(t => t.id === selected.id);
   return <>
     <form onSubmit={submit} className="rounded-(--r-lg) bg-s1 p-4 sm:p-5">
-      <label htmlFor="cloud-magnet" className="mb-2 block text-sm font-semibold">磁力链接</label>
-      <div className="flex flex-col gap-2 sm:flex-row">
+      <label htmlFor="cloud-magnet" className="mb-3 flex items-center gap-2 text-[15px] font-semibold">
+        <ILink size={17} className="text-primary" />新建磁力下载
+      </label>
+      <div className="flex gap-2">
         <input id="cloud-magnet" type="text" inputMode="url" autoComplete="off" spellCheck={false}
-          placeholder="magnet:?xt=urn:btih:…" maxLength={8192} required value={magnet}
-          onChange={(event) => setMagnet(event.target.value)}
-          className="min-w-0 flex-1 rounded-(--r-ctl) bg-s3 px-3 py-2 text-sm text-on" />
+          placeholder="粘贴 magnet:? 开头的链接" maxLength={8192} required value={magnet} disabled={busy}
+          onChange={event => setMagnet(event.target.value)}
+          className="h-11 min-w-0 flex-1 rounded-(--r-ctl) bg-s3 px-3 text-sm text-on placeholder:text-dim focus:outline-2 focus:outline-primary" />
         <button type="submit" disabled={!data?.enabled || busy || !magnet.trim()}
-          className="rounded-(--r-ctl) bg-primary px-4 py-2 text-sm font-semibold text-on-primary pressable disabled:opacity-50">
-          {busy ? "提交中…" : "提交云下载"}
-        </button>
+          className={action + " bg-primary text-on-primary"}>{busy ? "提交中…" : "添加任务"}</button>
       </div>
-      <p className="mt-2 text-xs text-mut">下载完成后可播放至少 100 MiB 的 MP4，广告文件会过滤。</p>
-      {data && !data.enabled && <p className="mt-2 text-sm text-mut">此实例尚未启用 115 云下载。</p>}
+      {data && !data.enabled ? <div role="alert" className="mt-3 flex items-start gap-2 text-[13px] text-amber">
+        <IInfo size={16} className="mt-0.5 shrink-0" />{data.unavailable_reason || "此站点尚未启用私人云下载。"}
+      </div> : <p className="mt-3 text-xs leading-5 text-mut">支持 100 MiB 及以上的 MP4，自动跳过重复链接。</p>}
+      {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
+      {selected && outside && <div className="mt-3 flex items-center justify-between gap-3 border-t border-on/10 pt-3">
+        <div className="min-w-0"><h3 className="break-all text-sm font-semibold">{selected.title}</h3><TaskStatus task={selected} /></div>
+        <PlayButton task={selected} onPlay={setPlayer} />
+      </div>}
     </form>
 
-    {file && <section className="mt-4 rounded-(--r-lg) bg-s1 p-4" aria-label="视频预览">
-      <div className="mb-3 flex items-center gap-3">
-        <h2 className="flex-1 break-all text-sm font-semibold">{file.name}</h2>
-        <button onClick={() => setFile(undefined)} aria-label="关闭视频" className={button}><IClose size={16} /></button>
-      </div>
-      <video key={file.url} src={file.url} controls autoPlay playsInline preload="metadata"
-        onError={() => setVideoError(true)} className="max-h-[55vh] w-full rounded-(--r-ctl) bg-black" />
-      {videoError && <p className="mt-2 text-sm text-mut" role="status">115 视频暂时无法播放，可以稍后重新打开。</p>}
-    </section>}
-
-    <div className="mb-3 mt-6 flex items-center justify-between">
+    <div className="mb-3 mt-6 flex items-center justify-between gap-2">
       <h2 className="text-base font-bold">我的任务</h2>
-      <button className={button} onClick={() => void refresh(cursor)}>刷新</button>
+      <div className="flex items-center gap-2">
+        {data?.enabled && !error && (tasks.some(isActive) || (data.focused && isActive(data.focused))) && <span className="text-xs text-mut">自动更新中</span>}
+        <button type="button" className={action + " bg-s3 text-on"} disabled={loading} onClick={refresh}>
+          <IRefresh className={loading ? "animate-spin" : ""} size={15} />刷新
+        </button>
+      </div>
     </div>
-    {notice && <p className="mb-2 text-sm" role="status">{notice}</p>}
-    {listError && <p className="text-sm text-mut" role="status">{listError}</p>}
-    {!data && !listError && <p className="text-sm text-mut">正在读取任务…</p>}
-    {data?.tasks.length === 0 && <p className="rounded-(--r-lg) bg-s1 p-4 text-sm text-mut">暂无任务</p>}
-    <ul className="grid gap-2">
-      {data?.tasks.map(task => <li key={task.id} className="rounded-(--r-lg) bg-s1 p-4">
-        <h3 className="break-all text-sm font-semibold">{task.title}</h3>
-        <p className="mt-1 text-sm text-mut">
-          {task.message || "排队中"}{task.progress !== null && ` · ${Math.round(task.progress)}%`}
-        </p>
-        {task.progress !== null && !terminal.has(task.state) &&
-          <progress className="mt-2 h-1.5 w-full accent-[var(--p-primary)]" value={task.progress} max={100} aria-label="115 下载进度" />}
-        {task.files.map(video => <button key={video.url}
-          onClick={() => { setVideoError(false); setFile(video); }}
-          className="mt-2 block w-full break-all rounded-(--r-ctl) bg-s3 p-2.5 text-left text-sm pressable">
-          播放 · {video.name}
-        </button>)}
+    <div role="group" aria-label="筛选任务" className="mb-3 flex gap-1 border-b border-on/10">
+      {filters.map(([key, label]) => <button key={key} type="button" aria-pressed={key === filter}
+        className="min-h-11 flex-1 border-b-2 border-transparent text-sm font-medium text-mut hover:text-on aria-pressed:border-primary aria-pressed:font-semibold aria-pressed:text-primary sm:flex-none sm:px-5"
+        onClick={() => chooseFilter(key)}>{label}</button>)}
+    </div>
+    {error && <p className="my-3 text-sm text-danger" role="alert">{error}</p>}
+    {!data && !error && <p className="py-6 text-center text-sm text-mut" role="status">正在读取任务…</p>}
+    {data && !error && !tasks.length && !outside && <div className="flex flex-col items-center gap-2 rounded-(--r-lg) bg-s1 py-12 text-sm text-mut">
+      <ICloudDownload size={32} strokeWidth={1.4} className="text-dim" />
+      {filters.find(([key]) => key === filter)?.[2]}
+      {filter === "all" && <p className="text-xs">也可以在搜索页搜索磁力，直接选择资源。</p>}
+    </div>}
+    <ul className="divide-y divide-on/10 rounded-(--r-lg) bg-s1" aria-label="下载任务">
+      {tasks.map(task => <li key={task.id} className="flex items-center justify-between gap-3 p-4 sm:gap-5 sm:px-5">
+        <div className="min-w-0 flex-1">
+          <h3 className="break-all text-[15px] font-semibold leading-6">{task.title}</h3>
+          <TaskStatus task={task} />
+        </div>
+        <PlayButton task={task} onPlay={setPlayer} />
       </li>)}
     </ul>
-    <div className="mt-3 flex gap-2">
-      {cursor > 0 && <button className={button} onClick={() => setCursor(0)}>返回最新</button>}
-      {data?.tasks.length === 100 && <button className={button}
-        onClick={() => { setCursor(data.tasks[99].id); setData(undefined); }}>更早的任务</button>}
+    <div className="mt-3 flex justify-between gap-2">
+      {cursor > 0 && <button className={action + " bg-s3"} onClick={() => setCursors(c => c.slice(0, -1))}>上一页</button>}
+      {data?.has_more && <button className={action + " ml-auto bg-s3"} onClick={() => {
+        setCursors(c => [...c, tasks[tasks.length - 1].id]); setSelected(undefined); setNotice("");
+      }}>更早的任务</button>}
     </div>
+    {active && player && <CloudPlayer task={player} onClose={() => setPlayer(undefined)} />}
   </>;
 }
 
@@ -133,14 +131,13 @@ export default function CloudDownloads({ onBack, active }: { onBack: () => void;
   return <section className="absolute inset-0 scroll-y bg-bg text-on">
     <div className="mx-auto max-w-3xl px-4 pb-20 pt-[calc(var(--sat,0px)+18px)] sm:px-6">
       <header className="mb-5 flex items-center gap-3">
-        <button className={button} onClick={onBack}>返回</button>
-        <ICloudDownload size={23} strokeWidth={1.7} />
+        <button className={action + " bg-s3"} aria-label="返回" onClick={onBack}><IBack size={17} /></button>
         <h1 className="text-xl font-bold">云下载</h1>
       </header>
       {user ? <PrivateDownloads key={user.id} active={active} /> :
         <div className="rounded-(--r-lg) bg-s1 p-5">
           <p className="mb-3 text-sm text-mut">登录后即可提交磁力链接并查看私人下载。</p>
-          <button className={button} onClick={() => setLoginOpen(true)}>登录</button>
+          <button className={action + " bg-primary text-on-primary"} onClick={() => setLoginOpen(true)}>登录</button>
         </div>}
     </div>
   </section>;

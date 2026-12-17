@@ -24,6 +24,7 @@ var (
 	errOutputPending = errors.New("115 结果尚未出现在目标目录")
 	idPattern        = regexp.MustCompile("^[1-9][0-9]{0,23}$")
 	hostPattern      = regexp.MustCompile("^[a-z0-9.-]+$")
+	defaultCDN       = regexp.MustCompile(`^cdn[a-z0-9-]+\.115cdn\.net$`)
 )
 
 const collectorInbox = store.CloudPrivatePrefix + "collector-inbox"
@@ -53,10 +54,7 @@ func newService(db taskStore, cfg Config, logger *log.Logger) (*Service, error) 
 		return nil, errors.New("无法加载 115 凭据文件")
 	}
 	cdn := strings.ToLower(strings.TrimSpace(cfg.CDNHost))
-	if cdn == "" {
-		cdn = "cdnfhnfile.115cdn.net"
-	}
-	if !hostPattern.MatchString(cdn) || !strings.HasSuffix(cdn, ".115cdn.net") {
+	if cdn != "" && (!hostPattern.MatchString(cdn) || !strings.HasSuffix(cdn, ".115cdn.net")) {
 		return nil, errors.New("115 CDN 主机必须是 115cdn.net 的子域名")
 	}
 	client := &http.Client{
@@ -74,6 +72,7 @@ func newService(db taskStore, cfg Config, logger *log.Logger) (*Service, error) 
 }
 
 type sdk struct {
+	rootCheck                       rootCheck
 	libraryNames                    func() (map[string]bool, error)
 	client                          *driver.Pan115Client
 	privateRoot, collectorRoot, cdn string
@@ -348,9 +347,11 @@ func sameCloudFile(entry, f store.CloudFile) bool {
 }
 
 func (s *sdk) link(ctx context.Context, folder, outputID string, file store.CloudFile, ua string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	files, err := s.readResults(ctx, folder, outputID)
+	// The SDK stores the last request on the client. Use a request-local
+	// wrapper over the authenticated HTTP client so a long offline scan does
+	// not block playback, and concurrent viewers never share request state.
+	reader := &sdk{client: &driver.Pan115Client{Client: s.client.Client}}
+	files, err := reader.readResults(ctx, folder, outputID)
 	if err != nil {
 		return "", errProvider
 	}
@@ -364,13 +365,27 @@ func (s *sdk) link(ctx context.Context, folder, outputID string, file store.Clou
 	if !matched || ctx.Err() != nil {
 		return "", errProvider
 	}
-	download, err := s.client.DownloadWithUA(file.PickCode, ua)
+	download, err := reader.client.DownloadWithUA(file.PickCode, ua)
 	if err != nil || download == nil || !download.Url.Valid {
 		return "", errProvider
 	}
-	link, err := url.Parse(download.Url.Url)
-	if err != nil || link.Scheme != "https" || link.Host != s.cdn || link.User != nil {
+	if !allowedPlaybackURL(download.Url.Url, s.cdn) {
 		return "", errProvider
 	}
 	return download.Url.Url, nil
+}
+
+// The provider signs different hosts per file. Keep the original signed URL
+// intact. An explicitly configured hostname remains an exact pin.
+func allowedPlaybackURL(raw, pinned string) bool {
+	link, err := url.Parse(raw)
+	if err != nil || link.Scheme != "https" || link.User != nil || link.Fragment != "" ||
+		(link.Port() != "" && link.Port() != "443") {
+		return false
+	}
+	host := strings.ToLower(link.Hostname())
+	if pinned != "" {
+		return host == pinned
+	}
+	return defaultCDN.MatchString(host)
 }

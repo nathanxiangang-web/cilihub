@@ -19,7 +19,9 @@ type taskStore interface {
 	ReservePublication(store.CloudTask) (bool, error)
 	QueueCloud(int64, string, string, string, string, string) (store.CloudTask, bool, error)
 	CloudTask(int64, int64) (store.CloudTask, error)
-	CloudTasks(int64, int64) ([]store.CloudTask, error)
+	PlayableMagnets([]string) (map[string]store.LibraryMatch, error)
+	CloudMatches(int64, []string) ([]store.CloudTask, error)
+	CloudTasks(int64, int64, []string) ([]store.CloudTask, error)
 	PendingCloud(collectorEnabled, privateEnabled bool) ([]store.CloudTask, error)
 	UpdateCloud(store.CloudTask, string, string) (bool, error)
 }
@@ -29,6 +31,7 @@ type remoteTask struct {
 	percent         *float64
 }
 type provider interface {
+	privateProblem(context.Context) string
 	folder(context.Context, store.CloudTask) (string, error)
 	find(context.Context, string, string) (*remoteTask, bool, error)
 	submit(context.Context, string, string) error
@@ -140,6 +143,10 @@ func (s *Service) advance(ctx context.Context, task store.CloudTask) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if task.State == "queued" {
+		if task.Owner > 0 && s.privateProblem(ctx) != "" {
+			s.update(task, "queued", "私人目录待恢复")
+			return
+		}
 		folder, err := s.source.folder(ctx, task)
 		if errors.Is(err, errDuplicateName) {
 			s.update(task, "no_mp4", "已有同名视频，已跳过下载")
@@ -172,7 +179,7 @@ func (s *Service) advance(ctx context.Context, task store.CloudTask) {
 			s.update(task, "uncertain", "提交结果待核对，系统会继续检查 115 任务")
 			return
 		}
-		s.update(task, "provider_queued", "已提交，请过几分钟刷新")
+		s.update(task, "provider_queued", "已提交至 115，等待开始下载")
 		return
 	}
 	if task.State == "publishing" {

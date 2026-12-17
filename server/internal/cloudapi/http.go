@@ -69,6 +69,7 @@ func (s *Service) register(mux *http.ServeMux, identify identityFunc) {
 	mux.Handle("GET "+privatePath, private(s.list))
 	mux.Handle("POST "+privatePath, private(s.queue))
 	mux.Handle("POST "+privatePath+"/search", private(s.startSearch))
+	mux.Handle("POST "+privatePath+"/matches", private(s.matches))
 	mux.Handle("GET "+privatePath+"/search/{key}", private(s.searchStatus))
 	mux.Handle("GET "+privatePath+"/{id}/files/{index}", private(s.play))
 	collector := func(f func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
@@ -91,6 +92,7 @@ func (s *Service) register(mux *http.ServeMux, identify identityFunc) {
 }
 
 type taskView struct {
+	Library  bool       `json:"library,omitempty"`
 	ID       int64      `json:"id"`
 	State    string     `json:"state"`
 	Message  string     `json:"message"`
@@ -105,7 +107,7 @@ type fileView struct {
 }
 
 func view(task store.CloudTask) taskView {
-	out := taskView{task.ID, task.State, task.Message, task.Title, task.Progress, []fileView{}}
+	out := taskView{ID: task.ID, State: task.State, Message: task.Message, Title: task.Title, Progress: task.Progress, Files: []fileView{}}
 	if task.State != "ready" {
 		return out
 	}
@@ -172,6 +174,12 @@ func (s *Service) queue(w http.ResponseWriter, r *http.Request, owner int64) {
 	if owner == 0 && request.Filename == "" && strings.HasSuffix(strings.ToLower(request.Title), ".mp4") {
 		request.Filename = request.Title
 	}
+	if owner > 0 {
+		if reason := s.privateProblem(r.Context()); reason != "" {
+			fail(w, 503, reason)
+			return
+		}
+	}
 	task, created, err := s.db.QueueCloud(owner, hash, magnet, request.Identity, request.Title, request.Filename)
 	if err != nil {
 		fail(w, 503, "暂时无法登记任务，请稍后刷新")
@@ -186,16 +194,17 @@ func (s *Service) queue(w http.ResponseWriter, r *http.Request, owner int64) {
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request, owner int64) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	tasks, err := s.db.CloudTasks(owner, max(0, before))
+	states, ok := filteredStates(r.URL.Query().Get("filter"))
+	if !ok {
+		fail(w, 400, "筛选条件无效")
+		return
+	}
+	tasks, err := s.db.CloudTasks(owner, max(0, before), states)
 	if err != nil {
 		fail(w, 503, "暂时无法读取私人任务")
 		return
 	}
-	views := make([]taskView, 0, len(tasks))
-	for _, t := range tasks {
-		views = append(views, view(t))
-	}
-	write(w, 200, map[string]any{"tasks": views, "enabled": s.private && s.source != nil, "search_enabled": s.magnets != nil})
+	s.writePage(w, r, owner, tasks)
 }
 
 func (s *Service) lookup(w http.ResponseWriter, r *http.Request, owner int64) (store.CloudTask, bool) {

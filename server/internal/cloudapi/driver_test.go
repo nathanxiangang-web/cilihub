@@ -232,3 +232,26 @@ func TestCollectorResumesMoveAndSkipsNameCollision(t *testing.T) {
 func jsonReply(r *http.Request, data string) *http.Response {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(data)), Request: r}
 }
+
+func TestPlaybackCDNSelection(t *testing.T) {
+	const pin = "cdnfhnfile.115cdn.net"
+	for _, tc := range []struct {
+		raw, pin string
+		ok       bool
+	}{
+		{"https://cdnfhn202.115cdn.net/file?signature=abc", "", true},
+		{"https://cdnfhnfile.115cdn.net/file", "", true},
+		{"https://cdnfhnfile.115cdn.net:443/file", pin, true},
+		{"https://cdnfhn202.115cdn.net/file", pin, false},
+		{"http://cdnfhn202.115cdn.net/file", "", false},
+		{"https://cdnfhn202.115cdn.net.invalid/file", "", false},
+		{"https://user@cdnfhn202.115cdn.net/file", "", false},
+		{"https://cdnfhn202.115cdn.net:8443/file", "", false},
+		{"https://cdnfhn202.evil.115cdn.net/file", "", false},
+		{"https://115cdn.net/file", "", false},
+	} {
+		if allowedPlaybackURL(tc.raw, tc.pin) != tc.ok {
+			t.Errorf("unexpected playback policy for %s (pin %q)", tc.raw, tc.pin)
+		}
+	}
+}

@@ -19,6 +19,7 @@ import (
 )
 
 type test115 struct {
+	problem     string
 	submissions int
 	matched     bool
 	state       string
@@ -26,6 +27,7 @@ type test115 struct {
 	outputID    string
 }
 
+func (p *test115) privateProblem(context.Context) string { return p.problem }
 func (p *test115) folder(_ context.Context, task store.CloudTask) (string, error) {
 	return strconv.FormatInt(task.Owner, 10), nil
 }
@@ -112,6 +114,12 @@ func TestCloudDownloadFlow(t *testing.T) {
 	}
 	body := `{"magnet":"magnet:?xt=urn:btih:` + strings.Repeat("1", 40) + `&dn=Demo"}`
 	call("GET", privatePath, "", nil, false, 401)
+	provider.problem = invalidPrivateRoot
+	call("POST", privatePath, body, first, false, 503)
+	if r := call("GET", privatePath, "", first, false, 200); !strings.Contains(r.Body.String(), `"enabled":false`) || !strings.Contains(r.Body.String(), `"tasks":[]`) {
+		t.Fatal("unavailable directory accepted a task")
+	}
+	provider.problem = ""
 	resp := call("POST", privatePath, body, first, false, 202)
 	var created struct{ Task taskView }
 	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil || created.Task.ID <= 0 {
@@ -153,6 +161,29 @@ func TestCloudDownloadFlow(t *testing.T) {
 		{Name: "发布页.mp4", Size: minCloudFileBytes},
 	}
 	service.tick(context.Background())
+	hashes := `{"hashes":["` + strings.Repeat("1", 40) + `"]}`
+	call("POST", privatePath+"/matches", hashes, nil, false, 401)
+	call("POST", privatePath+"/matches", `{"hashes":["bad"]}`, first, false, 400)
+	for _, tc := range []struct {
+		caller  *http.Cookie
+		visible bool
+	}{{first, true}, {second, false}} {
+		page := call("GET", privatePath+"?before="+id+"&focus="+id, "", tc.caller, false, 200).Body.String()
+		if strings.Contains(page, "story.MP4") != tc.visible || !strings.Contains(page, `"tasks":[]`) {
+			t.Fatal("invalid focused task or ownership")
+		}
+		response := call("POST", privatePath+"/matches", hashes, tc.caller, false, 200).Body.String()
+		if strings.Contains(response, "story.MP4") != tc.visible || strings.Contains(response, "provider-secret") || strings.Contains(response, "magnet:?") {
+			t.Fatal("matches leaked task or original link")
+		}
+	}
+	call("GET", privatePath+"?filter=bogus", "", first, false, 400)
+	for _, filter := range []string{"active", "issue", "ready", "all"} {
+		response := call("GET", privatePath+"?filter="+filter, "", first, false, 200).Body.String()
+		if strings.Contains(response, "story.MP4") != (filter == "ready" || filter == "all") {
+			t.Fatal("wrong filter", filter)
+		}
+	}
 	list := call("GET", privatePath, "", first, false, 200).Body.String()
 	if !strings.Contains(list, "story.MP4") || strings.Contains(list, "notes.txt") || strings.Contains(list, "short.mp4") ||
 		strings.Contains(list, "发布页.mp4") || strings.Contains(list, "provider-secret") {
