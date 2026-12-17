@@ -103,7 +103,7 @@ func (s *Service) matches(w http.ResponseWriter, r *http.Request, owner int64) {
 
 func libraryView(file store.LibraryMatch) taskView {
 	return taskView{Library: true, State: "ready", Title: file.Name, Files: []fileView{{
-		Name: file.Name, Size: file.Size, URL: filmcatalog.MediaPrefix + strconv.FormatInt(file.FileID, 10),
+		Name: file.Name, Size: file.Size, WorkID: file.WorkID, Episode: file.EpisodeNo, URL: filmcatalog.MediaPrefix + strconv.FormatInt(file.FileID, 10),
 	}}}
 }
 

@@ -1,5 +1,6 @@
 import { ICheck, IClock, IInfo, IPlayF } from "../icons";
-import { prepareLibrary } from "../prepareLibrary";
+import { api } from "../api";
+import { preconnectOpenList, prepareLibrary } from "../prepareLibrary";
 import { isActive, type CloudTask } from "../cloudDownloadsApi";
 
 export const action = "inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-(--r-ctl) px-3.5 text-sm font-semibold pressable disabled:opacity-50";
@@ -38,10 +39,17 @@ export function TaskStatus({ task }: { task: CloudTask }) {
   </div>;
 }
 
-// A preparation only resolves the redirect. The server never sends video bytes for HEAD.
+// Ask for the origin only. Neither a signature nor video data is fetched here.
 export function preparePlayback(task: CloudTask) {
-  if (!task.library || !task.files[0] || document.hidden) return;
-  void prepareLibrary(task.files[0].url);
+  const file = task.files[0];
+  if (!task.library || !file || document.hidden) return;
+  if (file.work_id && file.episode) {
+    void api.play(file.work_id, file.episode, "prepare").then(info => {
+      if (info.openlist_origin) preconnectOpenList(info.openlist_origin);
+    }).catch(() => {});
+  } else {
+    void prepareLibrary(file.url);
+  }
 }
 
 export function PlayButton({ task, onPlay }: { task: CloudTask; onPlay: (task: CloudTask) => void }) {

@@ -10,22 +10,22 @@ import (
 
 func contentRoutes() map[string]command {
 	return map[string]command{
-		"api_feed":           apiFeed,
-		"api_category":       apiCategory,
-		"api_rank":           apiRank,
-		"api_search":         apiSearch,
-		"api_posts":          apiPosts,
-		"api_post":           apiPost,
-		"api_post_like":      apiPostLike,
-		"api_post_collect":   apiPostCollect,
-		"api_post_comments":  apiPostComments,
-		"api_video":          apiVideo,
-		"api_play":           apiPlay,
-		"api_comments":       apiComments,
-		"api_comment_send":   apiCommentSend,
-		"api_like":           apiLike,
-		"api_collect":        apiCollect,
-		"api_follow":         apiFollow,
+		"api_feed":          apiFeed,
+		"api_category":      apiCategory,
+		"api_rank":          apiRank,
+		"api_search":        apiSearch,
+		"api_posts":         apiPosts,
+		"api_post":          apiPost,
+		"api_post_like":     apiPostLike,
+		"api_post_collect":  apiPostCollect,
+		"api_post_comments": apiPostComments,
+		"api_video":         apiVideo,
+		"api_play":          apiPlay,
+		"api_comments":      apiComments,
+		"api_comment_send":  apiCommentSend,
+		"api_like":          apiLike,
+		"api_collect":       apiCollect,
+		"api_follow":        apiFollow,
 	}
 }
 
@@ -107,7 +107,14 @@ func apiPlay(c *call) (any, error) {
 	ep := c.p.i64(1, "ep")
 	token := c.h.token(c.r)
 
-	primary, primaryErr := c.h.edge(ctx, "POST", fmt.Sprintf("/api/videos/%d/episodes/%d/playback", id, ep), map[string]any{}, token)
+	path := fmt.Sprintf("/api/videos/%d/episodes/%d/playback", id, ep)
+	mode := c.p.str("openlist")
+	catalogMode := c.h.deps.CatalogEdge != nil && (mode == "direct" || mode == "prepare")
+	if catalogMode {
+		c.w.Header().Set("Cache-Control", "no-store")
+		path += "?openlist=" + mode
+	}
+	primary, primaryErr := c.h.edge(ctx, "POST", path, map[string]any{}, token)
 	var primaryInfo map[string]any
 	if primaryErr == nil {
 		primaryInfo = decodeObject(primary)
@@ -117,6 +124,10 @@ func apiPlay(c *call) (any, error) {
 		}
 	}
 
+	// An absent or expired catalog signature is not a reason to contact any upstream.
+	if catalogMode {
+		return primaryInfo, primaryErr
+	}
 	legacy, legacyErr := c.h.edge(ctx, "GET", fmt.Sprintf("/api/videos/%d/play?ep=%d&page_texts=0", id, ep), nil, token)
 	if legacyErr == nil {
 		legacyInfo := decodeObject(legacy)

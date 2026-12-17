@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useRef, forwardRef, useState } f
 import type Hls from "hls.js";
 import { isLocalMedia, isOpenListLibrary, platform, playlist } from "../api";
 import { mediaResource, observeHls, usePlayerDiagnostics } from "../playbackDiagnostics";
+import { isLegacyLibraryPath, isSignedOpenList } from "../prepareLibrary";
 import { useDirectRecovery } from "../useDirectRecovery";
 import { usePlaybackActivity } from "../usePlaybackActivity";
 
@@ -20,6 +21,7 @@ export type VideoHandle = {
 
 type Props = {
   src: string;
+  refreshAddress?: () => Promise<string>;
   poster?: string;
   autoPlay?: boolean;
   active?: boolean;
@@ -49,7 +51,7 @@ type Props = {
 
 /** 只负责「播」：hls.js + video 元素，控制条由外层渲染。 */
 const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
-  { src, poster, autoPlay = true, active = true, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
+  { src, refreshAddress, poster, autoPlay = true, active = true, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
     scale = 1, panX = 0, panY = 0, isGesturing = false,
     volume = 1, rate = 1,
     onTime, onDuration, onSize, onPlaying, onPause, onWaiting, onEnded, onError, onClick, className = "" },
@@ -61,11 +63,11 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const recoverTimerRef = useRef<number | null>(null);
   const lastSizeRef = useRef({ w: 0, h: 0 });
   const [ready, setReady] = useState(false);
-  const libraryVideo = isOpenListLibrary && /^\/media\/library\/\d+$/.test(src);
+  const libraryVideo = isOpenListLibrary && (isLegacyLibraryPath(src) || isSignedOpenList(src));
   const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) });
   const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace });
 
-  const direct = useDirectRecovery(videoRef, libraryVideo ? src : "", active, onError);
+  const direct = useDirectRecovery(videoRef, libraryVideo ? src : "", active, onError, refreshAddress);
 
   const reportSizeAndDuration = (v: HTMLVideoElement) => {
     if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
@@ -151,9 +153,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
 
     const proxied = isLocalMedia(src);
-    const url = proxied ? src : playlist(src);
-    const openListFile = isOpenListLibrary && /^\/media\/library\/\d+$/.test(url);
-    const useHls = !openListFile && !url.includes("/seg?u=");
+    const url = proxied || libraryVideo ? src : playlist(src);
+    const useHls = !libraryVideo && !url.includes("/seg?u=");
     const isIos = platform === "ios";
 
     /* 换源时先把音量/倍速套回去：hls 重新 attach 后浏览器会把它们重置成默认值 */
@@ -277,7 +278,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     return () => {
       disposed = true;
       trace("source.cleanup");
-      if (openListFile) {
+      if (libraryVideo) {
         video.removeAttribute("src");
         video.load();
       }

@@ -19,6 +19,8 @@ const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE, headless: true });
 console.log("Artifacts", out);
 const api = "/api/cloud-downloads";
+const openlist = "https://openlist.cilihub-fixture.test";
+const signed = (id, tryNo) => openlist + "/d/" + id + "-%E9%A2%84%E8%A7%88%20%231%3F.mp4?sign=fixture%2B" + tryNo;
 const key = i => String(i).repeat(40);
 const items = ["星海漫游 · 第一季", "星海漫游 · 4K 修复版", "星海漫游 · 幕后影像", "星海漫游 · 特别篇", "星海漫游 · 纪录版"].map((title, i) => ({
   title, filename: title + ".mp4", id: key(i), magnet: "magnet:?xt=urn:btih:" + key(i), size: "1.8 GB", mp4_bytes: i === 2 || i === 4 ? 1342177280 : undefined, name_match: i === 2,
@@ -26,7 +28,7 @@ const items = ["星海漫游 · 第一季", "星海漫游 · 4K 修复版", "星
 const incoming = [items[4], items[2], items[1], items[3], items[0]];
 const file = i => ({ name: "星海漫游 第 " + (i + 1) + " 集.mp4", size: 1342177280, url: api + "/18/files/" + i });
 const playable = { id: 18, title: items[0].title, state: "ready", message: "下载完成", files: [file(0), file(1)], progress: 100 };
-const library = { ...playable, id: 0, library: true, title: items[3].title, files: [{ ...file(0), name: items[3].filename, url: "/media/library/77" }] };
+const library = { ...playable, id: 0, library: true, title: items[3].title, files: [{ ...file(0), name: items[3].filename, url: "/media/library/77", work_id: 77, episode: 1 }] };
 const activeDownload = { id: 19, title: items[1].title, state: "downloading", message: "115 下载中", progress: 63.4, bytes_per_second: 1048576, peers: 7, files: [] };
 const failed = { id: 17, title: "海岸线 · 自然纪录片", state: "failed", message: "115 下载失败", files: [], progress: null };
 
@@ -47,28 +49,45 @@ try {
     const holdResults = new Promise(resolve => { finishSearch = resolve; });
     const blockedSearch = new Promise(resolve => { resumeSearch = resolve; });
     let warmed = 0, attempts = 0, clears = 0, cleared = false, nextPrepared = false;
+    const issued = new Map(), traffic = new Map();
+    let directCloudHold, delayFirstCloud = false;
     const button = name => page.getByRole("button", { name, exact: true });
     const shot = name => page.screenshot({ path: out + "/" + width + "-" + name + ".png", animations: "disabled" });
     page.on("pageerror", err => errors.push(err.message));
     await page.route("**/*", async route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname;
+      if (url.origin === openlist) {
+        const id = Number(path.slice(3).split("-")[0]);
+        traffic.set(id, (traffic.get(id) || 0) + 1);
+        if (id === 99) attempts++;
+        if (id === 101) return route.fulfill({ status: 403 });
+        if ((id === 99 && attempts === 1) || (id === 77 && url.searchParams.get("sign") === "fixture+1")) {
+          if (id === 77 && delayFirstCloud && directCloudHold) await directCloudHold;
+          return route.fulfill({ status: 403 }).catch(() => {});
+        }
+        const start = Number((req.headers().range || "").match(/^bytes=(\d+)-/)?.[1] || 0);
+        return route.fulfill({ status: 206, contentType: "video/mp4", body: clip.subarray(start),
+          headers: { "Accept-Ranges": "bytes", "Content-Range": "bytes " + start + "-" + (clip.length - 1) + "/" + clip.length, "Cache-Control": "no-store" } });
+      }
       if (url.origin !== new URL(origin).origin) { external.push(url.hostname); return route.abort(); }
       assert(!/\/assets\/hls[.-]/.test(path), "MP4 view loaded the HLS engine");
       const send = json => route.fulfill({ json });
       if (path === "/rpc/app_boot") await pendingBoot;
       if (path === "/rpc/app_boot") return send({ logged_in: true, user: { id: 7, username: "Ocean", nickname: "Ocean" } });
       if (path === "/rpc/api_feed") return send({ items: [99, 100, 101].map(id => ({ id, title: "回归测试 " + id })), pagination: { pages: 1, total: 3 } });
-      if (path === "/rpc/api_play") return send({ video_url: "/media/library/" + req.postDataJSON().id });
-      if (path === "/media/library/99") attempts++;
-      if (path === "/media/library/100") {
-        nextPrepared = true;
-        if (req.method() === "HEAD") {
-          assert(url.searchParams.has("prepare"));
-          return route.fulfill({ status: 204, headers: { "X-OpenList-Origin": new URL(origin).origin.replace("http:", "https:") } });
+      if (path === "/rpc/api_play") {
+        const { id, openlist: mode } = req.postDataJSON();
+        if (mode === "prepare") {
+          if (id === 100) nextPrepared = true;
+          if (id === 77) warmed++;
+          return send({ video_url: "/media/library/" + id, openlist_origin: openlist });
         }
+        assert.equal(mode, "direct");
+        const n = (issued.get(id) || 0) + 1;
+        issued.set(id, n);
+        return send({ video_url: signed(id, id === 99 ? 1 : n) });
       }
-      if (path === "/media/library/101") return route.fulfill({ status: 403 });
-      if (path === "/media/library/99" && !url.searchParams.has("fresh")) return route.fulfill({ status: 502 });
+      assert(!/^\/media\/library\/(77|99|100|101)$/.test(path), "new player requested the old CiliHub media route");
       if (path.startsWith("/rpc/")) return send({ items: [], pagination: { pages: 1, total: 0 }, ids: [] });
       if (path === api + "/library") return send({ videos: [library] });
       if (path === api + "/search") {
@@ -126,19 +145,23 @@ try {
       await page.goto(origin, { waitUntil: "domcontentloaded" });
       // A failed first request must recover without a click.
       await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>
-        v.currentSrc.endsWith("/media/library/99?fresh=1") && v.readyState >= 2 && v.currentTime > .2));
+        v.currentSrc.includes("/d/99-") && v.currentSrc.includes("fixture%2B1") && v.readyState >= 2 && v.currentTime > .2));
       assert.equal(attempts, 2);
+      assert.equal(issued.get(99), 2, "refresh rechecks access even if the signature remains unchanged");
       await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 2);
       assert(nextPrepared);
+      assert(!issued.has(100), "preload must not issue a signed address");
+      assert(!traffic.has(100), "preload must not send a media request");
       assert.equal(await page.locator("video").count(), 1);
       assert.equal(await page.locator('link[rel="preconnect"][data-openlist]').count(), 1);
       const advance = () => page.locator(".snap-y").first().evaluate(el => { el.scrollTop += el.clientHeight; });
       await advance();
       await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>
-        v.currentSrc.endsWith("/media/library/100") && !v.paused && v.currentTime > .3 && v.getVideoPlaybackQuality().totalVideoFrames > 0));
+        v.currentSrc.includes("/d/100-") && !v.paused && v.currentTime > .3 && v.getVideoPlaybackQuality().totalVideoFrames > 0));
       await advance();
       await button("重新加载").first().waitFor();
-      assert.equal(await page.getByRole("link", { name: "打开原文件" }).getAttribute("href"), "/media/library/101?fresh=1");
+      assert.equal(await page.getByRole("link", { name: "打开原文件" }).getAttribute("href"), signed(101, 1));
+      assert.equal(issued.get(101), 2, "a terminal error only issues one auto-retry");
       await button("搜索").first().click();
       await page.getByLabel("搜索关键词").fill("星海漫游");
       await button("搜索磁力").click();
@@ -166,19 +189,18 @@ try {
       await page.locator("progress").first().waitFor();
       assert.equal(searches, 1);
       await shot("search");
+      assert(!issued.has(77), "search preparation issued a file signature");
+      assert(!traffic.has(77), "search preparation requested video");
       let release;
-      const hold = new Promise(resolve => { release = resolve; });
-      await page.route("**/media/library/77", async route => {
-        await hold;
-        await route.fulfill({ status: 403 }).catch(() => {}); // the watchdog can abort this request
-      });
+      directCloudHold = new Promise(resolve => { release = resolve; });
+      delayFirstCloud = true;
       await button("片库播放").click();
       await page.getByText("正在缓冲…").waitFor();
       if (!mobile) await page.getByText("网络较慢，正在缓冲…").waitFor();
       if (mobile) release();
       await page.waitForFunction(() => {
         const v = document.querySelector("dialog video");
-        return v?.currentSrc.endsWith("/media/library/77?fresh=1") && v.currentTime > .2 && v.getVideoPlaybackQuality().totalVideoFrames > 0;
+        return v?.currentSrc.includes("/d/77-") && v.currentSrc.includes("fixture%2B2") && v.currentTime > .2 && v.getVideoPlaybackQuality().totalVideoFrames > 0;
       }, null, { timeout: 16000 });
       release();
       await page.getByText("正在缓冲…").waitFor({ state: "hidden" });

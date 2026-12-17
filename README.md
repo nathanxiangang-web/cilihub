@@ -48,7 +48,7 @@
 
 ### 直接使用已发布的 Linux amd64 镜像
 
-完成上面的配置后，在 `.env` 设置 `CILIHUB_IMAGE=ghcr.io/nathanxiangang-web/cilihub:0.5.1` 和 `CILIHUB_PULL_POLICY=missing`，再执行 `docker compose up -d --wait`。升级前备份数据库、配置和数据卷中的 `secret.key`。正式环境建议锁定已验证的镜像摘要。
+完成上面的配置后，在 `.env` 设置 `CILIHUB_IMAGE=ghcr.io/nathanxiangang-web/cilihub:0.5.2` 和 `CILIHUB_PULL_POLICY=missing`，再执行 `docker compose up -d --wait`。升级前备份数据库、配置和数据卷中的 `secret.key`。正式环境建议锁定已验证的镜像摘要。
 
 要同时启用互动搜索，按下文配好云下载目录和密钥。将随机生成的搜索密钥保存为 `private/cloud/magcraw-key`，仅允许容器用户 10001 读取。执行以下命令可启动配套的 [搜索服务](https://github.com/nathanxiangang-web/magcraw/tree/release/cilihub-search)，无需给它提供 115 凭据，也不会启动定时采集。
 
@@ -79,7 +79,7 @@ Web 播放界面来自 [MovieHub](https://github.com/nathanxiangang-web/moviehub
 
 私人下载显示 115 报告的速度和来源数。连续 5 分钟速度为零且进度不变时，页面显示等待时间和「找备用源」。进度变化、恢复传输、状态读取失败或采样间隔超过 2 分钟均会重新计时。失败、无合格 MP4 和播放出错时也可查找其他资源。系统从标题提取可编辑的关键词，排除当前任务，保留原记录。新增下载需由用户选择。查找其他来源不会自动取消或重复下发任务。
 
-公开片库可在 `.env` 设置 `CILIHUB_OPENLIST_LINKS=1`。每次成功扫描时，服务在内存中用 OpenList 返回的文件签名和账号根路径准备 `/d/` 链接。播放请求仍先检查文件是否在库、可见且属于公开目录。浏览器随后直接访问 OpenList，由 OpenList 决定如何交付视频。文件签名有效期由 OpenList 决定，若设置为长期有效，已经交付的地址可能在下架后继续可用。
+公开片库可在 `.env` 设置 `CILIHUB_OPENLIST_LINKS=1`。每次成功扫描时，服务在内存中用 OpenList 返回的文件签名和账号根路径准备 `/d/` 链接。播放请求仍先检查文件是否在库、可见且属于公开目录。新版播放接口仅在实际选中公开文件时返回签名地址，播放器直接请求 OpenList 的 /d/ 路径，不再经过 CiliHub 媒体跳转。下一条只预连接 OpenList 站点，不拉取视频；目录索引未就绪时不主动探测上游。旧媒体路由和私有下载不变，由 OpenList 决定如何交付视频。文件签名有效期由 OpenList 决定，若设置为长期有效，已经交付的地址可能在下架后继续可用。
 
 目录未就绪、缺少签名或签名临近过期时，只在真正播放时使用 OpenList 的 `/api/fs/get`。未开启签名链接模式时也使用此接口。该接口返回的 HTTPS 视频地址按数据源、文件 ID、路径、允许的节点和浏览器 User-Agent 隔离，最多复用 30 秒。私人视频仍按会话校验，不使用公开片库链接。
 

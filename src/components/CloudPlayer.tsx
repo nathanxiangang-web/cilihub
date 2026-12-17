@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api } from "../api";
+import { isLegacyLibraryPath, isSignedOpenList } from "../prepareLibrary";
 import { IClose, IRefresh, IPlayF } from "../icons";
 import { useDirectRecovery } from "../useDirectRecovery";
 import { useStore } from "../store";
@@ -26,8 +28,28 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
   const [buffering, setBuffering] = useState(true);
   const [resume, setResume] = useState(0);
   const file = task.files[index];
-  const direct = useDirectRecovery(video, file.url, true);
-  const failed = direct.phase === "failed";
+  const resolvePublic = !!(task.library && file.work_id && file.episode);
+  const [resolved, setResolved] = useState<{ file: string; url: string }>();
+  const [resolveFailed, setResolveFailed] = useState(false);
+  const [resolveTry, setResolveTry] = useState(0);
+  const resolveAddress = useCallback(async () => {
+    const { video_url: address } = await api.play(file.work_id!, file.episode!);
+    if (!isSignedOpenList(address) && !isLegacyLibraryPath(address)) throw new Error("暂无播放地址");
+    return address;
+  }, [file.work_id, file.episode]);
+  const media = resolvePublic ? (resolved?.file === file.url ? resolved.url : "") : file.url;
+  useEffect(() => {
+    setResolveFailed(false);
+    if (!resolvePublic) return;
+    let current = true;
+    void resolveAddress().then(url => {
+      if (current) setResolved({ file: file.url, url });
+    }).catch(() => { if (current) setResolveFailed(true); });
+    return () => { current = false; };
+  }, [resolvePublic, resolveAddress, file.url, resolveTry]);
+  const direct = useDirectRecovery(video, media, true, undefined,
+    isSignedOpenList(media) ? resolveAddress : undefined);
+  const failed = resolveFailed || direct.phase === "failed";
   const key = "cilihub.cloud.position." + user?.id;
   const id = task.library ? "library/" + file.url.match(/^\/media\/library\/(\d+)$/)?.[1] : task.id + "/" + index;
   useEffect(() => {
@@ -68,6 +90,7 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
   function change(next: number) {
     setBuffering(true);
     setResume(0);
+    setResolved(undefined);
     setIndex(next);
   }
 
@@ -78,7 +101,7 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
       <button className={action + " hover:bg-s3"} aria-label="关闭视频" onClick={onClose}><IClose size={17} /></button>
     </div>
     <div className="relative bg-black">
-    <video ref={video} key={file.url} className="block aspect-video max-h-[60dvh] w-full" src={file.url}
+    <video ref={video} key={file.url} className="block aspect-video max-h-[60dvh] w-full" src={media || undefined}
       autoPlay playsInline controls preload="metadata" onLoadedMetadata={e => start(e.currentTarget)}
       onPause={e => savePosition(key, id, e.currentTarget)} onEnded={e => { savePosition(key, id, e.currentTarget); setResume(0); }}
       onWaiting={() => setBuffering(true)} onPlaying={ready} onCanPlay={ready}
@@ -92,7 +115,7 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
     {failed ? <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm" role="alert">
       暂时无法播放，请重试或更换资源。
       {onAlternative && <button className={action + " text-primary"} onClick={onAlternative}>找备用源</button>}
-      <button className={action + " bg-s3"} onClick={() => { setBuffering(true); direct.retry(); }}><IRefresh size={15} />重新播放</button>
+      <button className={action + " bg-s3"} onClick={() => { setBuffering(true); if (resolveFailed) setResolveTry(n => n + 1); else direct.retry(); }}><IRefresh size={15} />重新播放</button>
     </div> : <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]">
       {resume > 0 ? <button className={action + " text-primary"} onClick={() => {
         if (video.current) video.current.currentTime = 0;

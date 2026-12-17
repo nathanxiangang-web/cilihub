@@ -1,6 +1,6 @@
 export const cloudEndpoint = "/api/cloud-downloads";
 
-export type CloudFile = { name: string; size: number; url: string };
+export type CloudFile = { name: string; size: number; url: string; work_id?: number; episode?: number };
 export type CloudTask = {
   id: number; library?: boolean; title: string; state: string; message: string;
   progress: number | null; files: CloudFile[];

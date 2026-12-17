@@ -51,6 +51,7 @@ export type Detail = {
 };
 
 export type PlayInfo = {
+  openlist_origin?: string;
   id: number;
   ep_num: number;
   duration: number;

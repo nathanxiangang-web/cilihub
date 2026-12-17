@@ -270,12 +270,12 @@ func (a *Adapter) Edge(_ context.Context, method, resource string) ([]byte, erro
 	case method == http.MethodGet && action == "comments":
 		return json.Marshal(emptyPage(u.Query()))
 	case method == http.MethodPost && strings.HasPrefix(action, "episodes/") && strings.HasSuffix(action, "/playback"):
-		return a.playbackJSON(detail, action)
+		return a.playbackJSON(detail, action, u.Query().Get("openlist"))
 	}
 	return nil, errors.New("影片库仅支持浏览和播放已上架的影片")
 }
 
-func (a *Adapter) playbackJSON(detail store.WorkDetail, action string) ([]byte, error) {
+func (a *Adapter) playbackJSON(detail store.WorkDetail, action, mode string) ([]byte, error) {
 	epText := strings.TrimSuffix(strings.TrimPrefix(action, "episodes/"), "/playback")
 	ep, err := strconv.Atoi(epText)
 	if err != nil {
@@ -285,14 +285,35 @@ func (a *Adapter) playbackJSON(detail store.WorkDetail, action string) ([]byte, 
 		return nil, errors.New("影片已下架")
 	}
 	for _, file := range detail.Files {
-		if file.EpisodeNo == ep && file.Present {
-			return json.Marshal(map[string]any{
-				"id": detail.Work.ID, "title": detail.Work.Title, "ep_num": ep,
-				"duration": 0, "video_url": MediaPrefix + strconv.FormatInt(file.FileID, 10),
-			})
+		if file.EpisodeNo == ep && file.Present && !store.IsCloudPrivatePath(file.SourcePath) {
+			return a.playbackAddress(detail.Work.ID, detail.Work.Title, ep, file.FileID, file.SourcePath, mode)
 		}
 	}
 	return nil, errors.New("源文件缺失")
+}
+
+// The signed address is only issued for an explicitly selected public file.
+// Preparation hands out an origin, never the adjacent file's signature.
+func (a *Adapter) playbackAddress(workID int64, title string, ep int, fileID int64, sourcePath, mode string) ([]byte, error) {
+	data := map[string]any{
+		"id": workID, "title": title, "ep_num": ep, "duration": 0,
+		"video_url": MediaPrefix + strconv.FormatInt(fileID, 10),
+	}
+	src, _, ok := a.snapshot()
+	if client, isOpenList := src.(*openList); ok && isOpenList && os.Getenv("CILIHUB_OPENLIST_LINKS") == "1" {
+		if mode == "prepare" {
+			// No provider call, even when the signed index is still warming.
+			data["openlist_origin"] = client.origin
+		}
+		if mode == "direct" {
+			address := client.listedURL(sourcePath)
+			if address == "" {
+				return nil, errors.New("OpenList 播放地址暂未就绪，请稍后重新加载")
+			}
+			data["video_url"] = address
+		}
+	}
+	return json.Marshal(data)
 }
 
 type Diagnostics struct {

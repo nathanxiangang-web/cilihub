@@ -106,9 +106,11 @@ type taskView struct {
 	Files       []fileView `json:"files"`
 }
 type fileView struct {
-	Name string `json:"name"`
-	Size int64  `json:"size"`
-	URL  string `json:"url,omitempty"`
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	URL     string `json:"url,omitempty"`
+	WorkID  int64  `json:"work_id,omitempty"`
+	Episode int    `json:"episode,omitempty"`
 }
 
 func view(task store.CloudTask) taskView {

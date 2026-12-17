@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { prepareLibrary } from "../prepareLibrary";
+import { isLegacyLibraryPath, isSignedOpenList, preconnectOpenList, prepareLibrary } from "../prepareLibrary";
 import { setOrientation } from "../rpc";
 import { api, cover, fmt, fmtTime, isMobile, isOpenListLibrary } from "../api";
 import type { Detail, Episode, Post, VideoCard } from "../types";
@@ -44,6 +44,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const [epMap, setEpMap] = useState<Record<number, number>>(() => (startEp ? { [videoIds[startIndex]]: startEp } : {}));
   const [details, setDetails] = useState<Record<number, Detail>>({});
   const [playUrls, setPlayUrls] = useState<Record<string, string>>({});
+  const [selectedLibrary, setSelectedLibrary] = useState<{ key: string; url: string }>();
   const [cards] = useState<Record<number, VideoCard>>({});
   const [posts, setPosts] = useState<Record<number, Post>>({});
 
@@ -132,7 +133,14 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const detail = details[curId];
   const curEp = epMap[curId] || 1;
   const playKey = `${curId}:${curEp}`;
-  const playUrl = playUrls[playKey] || "";
+  const playUrl = isOpenListLibrary && kind === "video"
+    ? (selectedLibrary?.key === playKey ? selectedLibrary.url : "")
+    : playUrls[playKey] || "";
+  const resolveLibrary = useCallback(async () => {
+    const { video_url: address } = await api.play(curId, curEp);
+    if (!isSignedOpenList(address) && !isLegacyLibraryPath(address)) throw new Error("暂无播放地址");
+    return address;
+  }, [curId, curEp]);
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const episodes = detail?.episodes || [];
   const post = posts[curId];
@@ -148,10 +156,10 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
     const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     if (net?.saveData || /2g|3g/.test(net?.effectiveType || "")) return;
     const job = new AbortController();
-    api.play(nextId, nextEp).then(({ video_url: url }) => {
-      if (job.signal.aborted || document.hidden || videoRef.current?.el()?.paused || !/^\/media\/library\/\d+$/.test(url)) return;
-      setPlayUrls(m => ({ ...m, [nextKey]: url }));
-      return prepareLibrary(url, job.signal);
+    api.play(nextId, nextEp, "prepare").then(({ video_url: url, openlist_origin: origin }) => {
+      if (job.signal.aborted || document.hidden || videoRef.current?.el()?.paused) return;
+      if (origin) preconnectOpenList(origin, job.signal);
+      else return prepareLibrary(url, job.signal);
     }).catch(() => { /* A normal play request can still succeed. */ });
     return () => job.abort();
   }, [active, fs, kind, watched, nextId, nextEp, nextKey]);
@@ -431,13 +439,16 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   /* 拉播放地址 */
   useEffect(() => {
     if (!curId) return;
-    if (playUrls[playKey]) { addHistory(curId, curEp); return; }
+    const library = isOpenListLibrary && kind === "video";
+    if (!library && playUrls[playKey]) { addHistory(curId, curEp); return; }
+    if (library) setSelectedLibrary(undefined);
     let alive = true;
-    api.play(curId, curEp)
-      .then((info) => {
+    (library ? resolveLibrary() : api.play(curId, curEp).then(info => info.video_url))
+      .then((url) => {
         if (!alive) return;
-        if (!info?.video_url) throw new Error("暂无播放地址");
-        setPlayUrls((m) => ({ ...m, [playKey]: info.video_url }));
+        if (!url) throw new Error("暂无播放地址");
+        if (library) setSelectedLibrary({ key: playKey, url });
+        else setPlayUrls((m) => ({ ...m, [playKey]: url }));
         addHistory(curId, curEp);
       })
       .catch((e) => { if (alive) setErr((e as Error).message || "取播放地址失败"); });
@@ -889,6 +900,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     <VideoSurface
                       ref={videoRef}
                       src={playUrl}
+                      refreshAddress={isSignedOpenList(playUrl) ? resolveLibrary : undefined}
                       poster={fs ? undefined : posterUrl}
                       autoPlay
                       active={active}
@@ -945,11 +957,15 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                             ? "浏览器可能不支持此 MKV 的编码，可用本地播放器打开原文件。" : err}
                         </span>
                         <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
-                          onClick={() => { setErr(""); setWaiting(true); videoRef.current?.reload(); }}>
+                          onClick={() => {
+                            setErr(""); setWaiting(true);
+                            if (playUrl) videoRef.current?.reload();
+                            else setPlayTry(n => n + 1);
+                          }}>
                           重新加载
                         </button>
-                        {/^\/media\/library\/\d+$/.test(playUrl) &&
-                          <a className="px-4 py-2 hg-link underline" href={playUrl + "?fresh=1"} target="_blank" rel="noopener noreferrer">打开原文件</a>}
+                        {(isLegacyLibraryPath(playUrl) || isSignedOpenList(playUrl)) &&
+                          <a className="px-4 py-2 hg-link underline" href={isLegacyLibraryPath(playUrl) ? playUrl + "?fresh=1" : playUrl} target="_blank" rel="noopener noreferrer">打开原文件</a>}
                       </div>
                     </div>
                   )}
