@@ -15,7 +15,7 @@ function savePosition(key: string, id: string, video: HTMLVideoElement) {
   } catch { /* Playback is also available with storage disabled. */ }
 }
 
-export default function CloudPlayer({ task, onClose }: { task: CloudTask; onClose: () => void }) {
+export default function CloudPlayer({ task, onClose, onAlternative }: { task: CloudTask; onClose: () => void; onAlternative?: () => void }) {
   const { user } = useStore();
   const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -83,7 +83,7 @@ export default function CloudPlayer({ task, onClose }: { task: CloudTask; onClos
       <button className={action + " hover:bg-s3"} aria-label="关闭视频" onClick={onClose}><IClose size={17} /></button>
     </div>
     <div className="relative bg-black">
-    <video ref={video} key={file.url + ":" + attempt} className="block aspect-video max-h-[60dvh] w-full" src={file.url}
+    <video ref={video} key={file.url + ":" + attempt} className="block aspect-video max-h-[60dvh] w-full" src={task.library && attempt ? file.url + "?fresh=1" : file.url}
       autoPlay playsInline controls preload="metadata" onLoadedMetadata={e => start(e.currentTarget)}
       onPause={e => savePosition(key, id, e.currentTarget)} onEnded={e => { savePosition(key, id, e.currentTarget); setResume(0); }}
       onWaiting={() => setBuffering(true)} onPlaying={ready} onCanPlay={ready}
@@ -96,6 +96,7 @@ export default function CloudPlayer({ task, onClose }: { task: CloudTask; onClos
     </div>
     {failed || slow ? <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm" role="alert">
       {failed ? "暂时无法播放，请重新获取播放地址。" : "缓冲时间较长，可以重新获取播放地址。"}
+      {onAlternative && <button className={action + " text-primary"} onClick={onAlternative}>找备用源</button>}
       <button className={action + " bg-s3"} onClick={() => { change(index); setAttempt(a => a + 1); }}><IRefresh size={15} />重新播放</button>
     </div> : <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]">
       {resume > 0 ? <button className={action + " text-primary"} onClick={() => {

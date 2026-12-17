@@ -26,12 +26,13 @@ const items = ["星海漫游 · 第一季", "星海漫游 · 4K 修复版", "星
 const file = i => ({ name: "星海漫游 第 " + (i + 1) + " 集.mp4", size: 1342177280, url: api + "/18/files/" + i });
 const playable = { id: 18, title: items[0].title, state: "ready", message: "下载完成", files: [file(0), file(1)], progress: 100 };
 const library = { ...playable, id: 0, library: true, title: items[3].title, files: [{ ...file(0), name: items[3].filename, url: "/media/library/77" }] };
-const progress = { id: 19, title: items[1].title, state: "downloading", message: "115 下载中", progress: 63.4, files: [] };
+const activeDownload = { id: 19, title: items[1].title, state: "downloading", message: "115 下载中", progress: 63.4, bytes_per_second: 1048576, peers: 7, files: [] };
 const failed = { id: 17, title: "海岸线 · 自然纪录片", state: "failed", message: "115 下载失败", files: [], progress: null };
 
 try {
   for (const width of [390, 1440]) {
     const mobile = width === 390;
+    const progress = { ...activeDownload };
     const page = await browser.newPage({
       viewport: { width, height: mobile ? 844 : 940 }, isMobile: mobile, hasTouch: mobile,
       ...(mobile && { userAgent: "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36" }),
@@ -40,16 +41,34 @@ try {
     if (!mobile) await page.addInitScript(() => localStorage.setItem("cilihub_theme", "light"));
     const errors = [], external = [];
     let queued, submissions = 0, searches = 0, unavailable = false, failMedia = false;
+    let resumeSearch;
+    const blockedSearch = new Promise(resolve => { resumeSearch = resolve; });
+    let warmed = 0;
     const button = name => page.getByRole("button", { name, exact: true });
     const shot = name => page.screenshot({ path: out + "/" + width + "-" + name + ".png", animations: "disabled" });
     page.on("pageerror", err => errors.push(err.message));
     await page.route("**/*", async route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname;
       if (url.origin !== new URL(origin).origin) { external.push(url.hostname); return route.abort(); }
+      assert(!/\/assets\/hls[.-]/.test(path), "MP4 view loaded the HLS engine");
       const send = json => route.fulfill({ json });
       if (path === "/rpc/app_boot") return send({ logged_in: true, user: { id: 7, username: "Ocean", nickname: "Ocean" } });
+      if (path === "/rpc/api_feed") return send({ items: [{ id: 99, title: "回归测试" }], pagination: { pages: 1, total: 1 } });
+      if (path === "/rpc/api_play") return send({ video_url: "/media/library/99" });
+      if (path === "/media/library/99" && !url.searchParams.has("fresh")) return route.fulfill({ status: 502 });
       if (path.startsWith("/rpc/")) return send({ items: [], pagination: { pages: 1, total: 0 }, ids: [] });
-      if (path === api + "/search") { searches++; return send({ key: "fixture" }); }
+      if (path === api + "/library") return send({ videos: [library] });
+      if (path === api + "/search") {
+        searches++;
+        if (searches === 1) await blockedSearch;
+        if (searches === 2) return send({ key: "fixture", state: "done", cached: true, items });
+        return send({ key: "fixture" });
+      }
+      if (path === "/media/library/77" && req.method() === "HEAD") {
+        assert.equal(url.searchParams.get("prepare"), "1");
+        warmed++;
+        return route.fulfill({ status: 204 });
+      }
       if (path === api + "/search/fixture") return send({ state: "done", items });
       const capability = { enabled: !unavailable, unavailable_reason: unavailable ? "115 私人目录不可用，请联系管理员检查目录设置。" : "" };
       if (path === api + "/matches") {
@@ -66,7 +85,7 @@ try {
         const rows = { all: [queued, progress, playable, failed].filter(Boolean), ready: [playable], active: [progress], issue: [failed] };
         return send({ ...capability, tasks: rows[url.searchParams.get("filter") || "all"], has_more: false });
       }
-      if (path.startsWith(api + "/18/files/") || path === "/media/library/77") {
+      if (path.startsWith(api + "/18/files/") || path === "/media/library/77" || path === "/media/library/99") {
         if (failMedia) return route.fulfill({ status: 502 });
         const start = Number((req.headers().range || "").match(/^bytes=(\d+)-/)?.[1] || 0);
         return route.fulfill({ status: 206, contentType: "video/mp4", body: clip.subarray(start),
@@ -76,10 +95,19 @@ try {
     });
     try {
       await page.goto(origin);
+      await button("重新加载").first().click();
+      await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>
+        v.currentSrc.endsWith("/media/library/99?fresh=1") && v.readyState >= 2 && v.currentTime > .2));
       await button("搜索").first().click();
       await page.getByLabel("搜索关键词").fill("星海漫游");
       await button("搜索磁力").click();
+      await button("片库播放").waitFor();
+      assert.equal(await button("下载").count(), 0);
+      await shot("instant");
+      resumeSearch();
       await button("选集播放").waitFor();
+      assert.equal(await button("片库播放").count(), 1);
+      assert(warmed >= 1);
       await page.locator("progress").first().waitFor();
       assert.equal(searches, 1);
       await shot("search");
@@ -99,10 +127,24 @@ try {
       await button("下载").click();
       await page.getByText("排队中", { exact: true }).first().waitFor();
       assert.equal(submissions, 1);
+      Object.assign(progress, { idle_minutes: 12, bytes_per_second: 0, peers: 0 });
       await button("我的下载").click();
       await page.getByRole("list", { name: "下载任务" }).getByRole("listitem").nth(3).waitFor();
       await shot("library");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.getByRole("list", { name: "下载任务" }).getByText(/已连续 12 分钟/).waitFor();
+      await page.getByRole("listitem").filter({ hasText: progress.title }).getByRole("button", { name: "找备用源" }).click();
+      await page.getByText(/最近结果/).waitFor();
+      assert.equal(await page.getByLabel("找备用源", { exact: true }).inputValue(), "星海漫游");
+      await button("选集播放").waitFor();
+      assert.equal(await page.getByRole("heading", { name: progress.title, exact: true, level: 3 }).count(), 0);
+      assert.equal(submissions, 1);
+      await shot("alternatives");
+      await button("重新查找").click();
+      await page.getByText(/最近结果/).waitFor({ state: "hidden" });
+      await button("选集播放").waitFor();
+      assert.equal(searches, 3);
+      await button("返回任务").click();
       await button("异常").click();
       await page.getByText(failed.title).waitFor();
       assert.equal(await page.getByRole("list", { name: "下载任务" }).getByRole("listitem").count(), 1);
@@ -112,7 +154,7 @@ try {
       await page.waitForFunction(() => document.querySelector("dialog video")?.currentTime > .2);
       await video.evaluate(v => { v.pause(); v.currentTime = 12; });
       await page.waitForFunction(() => { const v = document.querySelector("dialog video"); return v.paused && !v.seeking && v.currentTime >= 12; });
-      await page.getByLabel("倍速").selectOption("1.5");
+      await page.getByRole("dialog").getByLabel("倍速").selectOption("1.5");
       assert.equal(await video.evaluate(v => v.playbackRate), 1.5);
       await shot("player");
       await button("下一个").click();
@@ -131,6 +173,7 @@ try {
       failMedia = true;
       await button("选集播放").click();
       await button("重新播放").waitFor();
+      await page.getByRole("dialog").getByRole("button", { name: "找备用源" }).waitFor();
       failMedia = false;
       await button("重新播放").click();
       await page.waitForFunction(() => document.querySelector("dialog video")?.currentTime > .2);
@@ -144,7 +187,7 @@ try {
       await shot("unavailable");
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
-      console.log("PASS", width, "search, direct library playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
+      console.log("PASS", width, "MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
     } finally {
       await shot("final");
       if (errors.length) console.log(errors);

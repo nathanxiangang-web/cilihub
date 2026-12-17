@@ -1,7 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import SharePage from "./pages/SharePage";
 import { AppProvider } from "./store";
 import { invoke } from "./rpc";
 import "./index.css";
@@ -21,6 +20,7 @@ window.addEventListener("unhandledrejection", (e) => {
   report("reject", String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
 });
 
+const SharePage = React.lazy(() => import("./pages/SharePage"));
 const AdminApp = React.lazy(() => import("./admin/AdminApp"));
 const isAdminRoute = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
 /* 分享落地页独立挂载：不进入主应用，直接播放分享内容 */
@@ -33,7 +33,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         <AdminApp />
       </React.Suspense>
     ) : isShareRoute ? (
-      <SharePage />
+      <React.Suspense fallback={<div role="status" className="m-auto h-8 w-8 spinner" aria-label="正在加载分享内容" />}>
+        <SharePage />
+      </React.Suspense>
     ) : (
       <AppProvider>
         <App />

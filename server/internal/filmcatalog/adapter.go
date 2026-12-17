@@ -40,6 +40,7 @@ type DirEntry struct {
 const maxBrowseDirs = 500
 
 type Adapter struct {
+	links      videoLinks
 	mu         sync.RWMutex
 	catalog    catalog
 	cdnHost    string
@@ -405,16 +406,18 @@ func (a *Adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "源文件缺失", http.StatusNotFound)
 		return
 	}
-	target, err := src.link(r.Context(), ref.Path, r.UserAgent())
+	// Check visibility, presence and the current path on every request, even for a hit.
+	key := linkKey{src: src, host: cdnHost, file: id, path: ref.Path, ua: r.UserAgent()}
+	direct, err := a.links.resolve(r.Context(), key, r.URL.Query().Get("fresh") == "1")
 	if err == nil {
-		var direct *url.URL
-		direct, err = directURL(cdnHost, target)
-		if err == nil {
-			w.Header().Set("Content-Length", "0")
-			w.Header().Set("Location", direct.String())
-			w.WriteHeader(http.StatusFound)
+		if r.Method == http.MethodHead && r.URL.Query().Get("prepare") == "1" {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		w.Header().Set("Content-Length", "0")
+		w.Header().Set("Location", direct)
+		w.WriteHeader(http.StatusFound)
+		return
 	}
 	http.Error(w, "OpenList 未返回可直连的影片地址", http.StatusBadGateway)
 }

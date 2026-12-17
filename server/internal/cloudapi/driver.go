@@ -179,6 +179,13 @@ func (s *sdk) find(ctx context.Context, hash, folder string) (*remoteTask, bool,
 			remote.state = "provider_queued"
 		case t.IsRunning():
 			remote.state = "downloading"
+			if t.RateDownload >= 0 && t.RateDownload < math.MaxInt64 {
+				rate := int64(math.Ceil(t.RateDownload))
+				remote.rate = &rate
+			}
+			if t.Peers >= 0 {
+				remote.peers = &t.Peers
+			}
 			if !math.IsNaN(t.Percent) && t.Percent >= 0 && t.Percent <= 100 {
 				remote.percent = &t.Percent
 			}

@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api, cover, fmt, isMobile } from "../api";
 import type { Post } from "../types";
 import { useStore } from "../store";
 import { Empty, Img } from "../components/ui";
-import Player from "../components/Player";
 import { IBack, IFireF, IPlayF } from "../icons";
 import { handleArticleClick, sanitizeHtml } from "../html";
+
+const Player = lazy(() => import("../components/Player"));
 
 /* ================= 吃瓜列表 ================= */
 export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
@@ -123,8 +124,10 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           <>
             <div className="relative w-full bg-black" style={{ height: "min(40vh, 360px)" }}>
               {play && post.video_url ? (
-                <Player src={post.video_url} poster={cover(post.cover)} autoPlay active={active} controls muted={muted}
-                  onToggleMute={() => setMuted((m) => !m)} diagnosticContext={{ video_id: id, active }} className="w-full h-full" />
+                <Suspense fallback={<div className="m-auto h-8 w-8 spinner" />}>
+                  <Player src={post.video_url} poster={cover(post.cover)} autoPlay active={active} controls muted={muted}
+                    onToggleMute={() => setMuted((m) => !m)} diagnosticContext={{ video_id: id, active }} className="w-full h-full" />
+                </Suspense>
               ) : (
                 <button onClick={() => { if (post.video_url) setPlay(true); else toast("该帖子没有视频", "info"); }} className="absolute inset-0">
                   <Img src={post.cover} eager />

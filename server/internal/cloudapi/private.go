@@ -95,12 +95,39 @@ func (s *Service) matches(w http.ResponseWriter, r *http.Request, owner int64) {
 		if len(byHash[hash].Files) > 0 || !eligibleCloudFile(file.Name, file.Size) {
 			continue
 		}
-		byHash[hash] = taskView{Library: true, State: "ready", Title: file.Name, Files: []fileView{{
-			Name: file.Name, Size: file.Size, URL: filmcatalog.MediaPrefix + strconv.FormatInt(file.FileID, 10),
-		}}}
+		byHash[hash] = libraryView(file)
 	}
 	problem := s.privateProblem(r.Context())
 	write(w, 200, map[string]any{"matches": byHash, "enabled": problem == "", "unavailable_reason": problem})
+}
+
+func libraryView(file store.LibraryMatch) taskView {
+	return taskView{Library: true, State: "ready", Title: file.Name, Files: []fileView{{
+		Name: file.Name, Size: file.Size, URL: filmcatalog.MediaPrefix + strconv.FormatInt(file.FileID, 10),
+	}}}
+}
+
+// This fast path does not wait for a crawler job or a 115 root probe.
+func (s *Service) quickVideos(w http.ResponseWriter, r *http.Request, _ int64) {
+	input, ok := readSearch(w, r)
+	if !ok {
+		return
+	}
+	files, err := s.db.QuickVideos(input.Query)
+	if err != nil {
+		fail(w, 503, "片库暂时不可用")
+		return
+	}
+	videos := make([]taskView, 0, 4)
+	for _, f := range files {
+		if eligibleCloudFile(f.Name, f.Size) {
+			videos = append(videos, libraryView(f))
+		}
+		if len(videos) == 4 {
+			break
+		}
+	}
+	write(w, 200, map[string]any{"videos": videos})
 }
 
 func filteredStates(filter string) ([]string, bool) {

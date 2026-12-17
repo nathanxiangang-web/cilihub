@@ -45,6 +45,8 @@ type CloudTask struct {
 	CollectorName                                              string
 	Progress                                                   *float64
 	Files                                                      []CloudFile
+	Rate, Peers                                                *int64
+	IdleSeconds                                                int64
 }
 
 var cloudSchema = []string{
@@ -59,6 +61,8 @@ var cloudSchema = []string{
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS output_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS collector_name TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS collector_started_at TIMESTAMPTZ`,
+	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS idle_since TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS download_rate BIGINT, ADD COLUMN IF NOT EXISTS peer_count BIGINT`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS cloud_collector_name ON cloud_tasks(collector_name)
  WHERE owner_id=0 AND collector_name<>'' AND state NOT IN ('failed','no_mp4')`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS cloud_tasks_active_identity ON cloud_tasks(owner_id,identity)
@@ -67,12 +71,12 @@ var cloudSchema = []string{
  WHERE state IN ('queued','submitting','provider_queued','downloading','indexing','uncertain')`,
 }
 
-const cloudColumns = `id,owner_id,info_hash,magnet,identity,title,folder_key,folder_id,state,message,shared_folder,output_id,collector_name,progress,files`
+const cloudColumns = `id,owner_id,info_hash,magnet,identity,title,folder_key,folder_id,state,message,shared_folder,output_id,collector_name,progress,files,download_rate,peer_count,COALESCE(floor(extract(epoch FROM now()-idle_since))::bigint,0)`
 
 func scanCloud(row interface{ Scan(...any) error }) (CloudTask, error) {
 	var task CloudTask
 	var files []byte
-	err := row.Scan(&task.ID, &task.Owner, &task.Hash, &task.Magnet, &task.Identity, &task.Title, &task.Key, &task.Folder, &task.State, &task.Message, &task.SharedFolder, &task.OutputID, &task.CollectorName, &task.Progress, &files)
+	err := row.Scan(&task.ID, &task.Owner, &task.Hash, &task.Magnet, &task.Identity, &task.Title, &task.Key, &task.Folder, &task.State, &task.Message, &task.SharedFolder, &task.OutputID, &task.CollectorName, &task.Progress, &files, &task.Rate, &task.Peers, &task.IdleSeconds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return task, ErrNotFound
 	}
@@ -169,7 +173,18 @@ func (s *Store) UpdateCloud(task CloudTask, next, message string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	res, err := s.db.Exec(`UPDATE cloud_tasks SET state=$2,folder_id=$3,progress=$4,files=$5::jsonb,message=$6,updated_at=now(),output_id=$8 WHERE id=$1 AND state=$7`, task.ID, next, task.Folder, task.Progress, string(files), message, task.State, task.OutputID)
+	// Only consecutive, successful, stationary provider samples count. A missing
+	// sample, a changed percentage or any transfer resets the timer.
+	if next != "downloading" || task.Owner == 0 {
+		task.Rate, task.Peers = nil, nil
+	}
+	res, err := s.db.Exec(`UPDATE cloud_tasks SET state=$2,folder_id=$3,progress=$4,files=$5::jsonb,message=$6,updated_at=now(),output_id=$8,
+    download_rate=$9,peer_count=$10,
+    idle_since=CASE WHEN $9::bigint=0 AND $4::double precision IS NOT NULL THEN
+        CASE WHEN state='downloading' AND progress=$4 AND updated_at>now()-interval '2 minutes'
+             THEN COALESCE(idle_since,now()) ELSE now() END
+        ELSE NULL END
+    WHERE id=$1 AND state=$7`, task.ID, next, task.Folder, task.Progress, string(files), message, task.State, task.OutputID, task.Rate, task.Peers)
 	if err != nil {
 		return false, err
 	}

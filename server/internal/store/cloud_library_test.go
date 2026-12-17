@@ -34,9 +34,21 @@ func TestPlayableMagnets(t *testing.T) {
 			t.Fatalf("matches %v, err %v", items, err)
 		}
 	}
+	local := func(query string, n int) {
+		t.Helper()
+		items, err := s.QuickVideos(query)
+		if err != nil || len(items) != n {
+			t.Fatalf("local %q got %d err %v", query, len(items), err)
+		}
+	}
+	local("Ex-Ample", 1)
+	local("STORY", 1)
+	local("%", 0)
+	local("_", 0)
 	check(true)
 	exec(`UPDATE works SET visible=false WHERE id=87001`)
 	check(false)
+	local("story", 0)
 	exec(`UPDATE works SET visible=true WHERE id=87001`)
 	exec(`UPDATE work_files SET present=false WHERE file_id=87002`)
 	check(false)
@@ -44,6 +56,7 @@ func TestPlayableMagnets(t *testing.T) {
 	check(false)
 	exec(`UPDATE work_files SET size_bytes=123456789,source_path='cilihub-private-user-12/story.mp4' WHERE file_id=87002`)
 	check(false)
+	local("story", 0)
 	exec(`UPDATE work_files SET source_path='library/story.mp4' WHERE file_id=87002`)
 	exec(`INSERT INTO work_files(work_id,file_id,source_path,file_name,size_bytes,first_seen_at,last_seen_at)
        VALUES(87001,87003,'another/story.mp4','story.mp4',123456789,'','')`)

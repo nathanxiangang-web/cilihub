@@ -69,6 +69,7 @@ func (s *Service) register(mux *http.ServeMux, identify identityFunc) {
 	mux.Handle("GET "+privatePath, private(s.list))
 	mux.Handle("POST "+privatePath, private(s.queue))
 	mux.Handle("POST "+privatePath+"/search", private(s.startSearch))
+	mux.Handle("POST "+privatePath+"/library", private(s.quickVideos))
 	mux.Handle("POST "+privatePath+"/matches", private(s.matches))
 	mux.Handle("GET "+privatePath+"/search/{key}", private(s.searchStatus))
 	mux.Handle("GET "+privatePath+"/{id}/files/{index}", private(s.play))
@@ -92,13 +93,16 @@ func (s *Service) register(mux *http.ServeMux, identify identityFunc) {
 }
 
 type taskView struct {
-	Library  bool       `json:"library,omitempty"`
-	ID       int64      `json:"id"`
-	State    string     `json:"state"`
-	Message  string     `json:"message"`
-	Title    string     `json:"title"`
-	Progress *float64   `json:"progress"`
-	Files    []fileView `json:"files"`
+	Library     bool       `json:"library,omitempty"`
+	Rate        *int64     `json:"bytes_per_second,omitempty"`
+	Peers       *int64     `json:"peers,omitempty"`
+	IdleMinutes int64      `json:"idle_minutes,omitempty"`
+	ID          int64      `json:"id"`
+	State       string     `json:"state"`
+	Message     string     `json:"message"`
+	Title       string     `json:"title"`
+	Progress    *float64   `json:"progress"`
+	Files       []fileView `json:"files"`
 }
 type fileView struct {
 	Name string `json:"name"`
@@ -108,6 +112,12 @@ type fileView struct {
 
 func view(task store.CloudTask) taskView {
 	out := taskView{ID: task.ID, State: task.State, Message: task.Message, Title: task.Title, Progress: task.Progress, Files: []fileView{}}
+	if task.Owner > 0 && task.State == "downloading" {
+		out.Rate, out.Peers = task.Rate, task.Peers
+		if task.Rate != nil && *task.Rate == 0 && task.IdleSeconds >= 300 {
+			out.IdleMinutes = task.IdleSeconds / 60
+		}
+	}
 	if task.State != "ready" {
 		return out
 	}

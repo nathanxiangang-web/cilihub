@@ -32,6 +32,8 @@ type magSearch struct {
 }
 
 type searchJob struct {
+	query    string
+	items    []magResult
 	owner    int64
 	upstream string
 	until    time.Time
@@ -71,47 +73,100 @@ func newMagSearch(origin, keyFile string) (*magSearch, error) {
 		client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-func (s *Service) startSearch(w http.ResponseWriter, r *http.Request, owner int64) {
-	if s.magnets == nil {
-		fail(w, 503, "磁力搜索暂未配置")
-		return
-	}
+type searchRequest struct {
+	Query   string `json:"query"`
+	Refresh bool   `json:"refresh"`
+}
+
+func readSearch(w http.ResponseWriter, r *http.Request) (searchRequest, bool) {
+	var input searchRequest
 	content, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || content != "application/json" {
 		fail(w, 415, "请求须使用 JSON")
-		return
-	}
-	var input struct {
-		Query string `json:"query"`
+		return input, false
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
 		fail(w, 400, "搜索参数无效")
-		return
+		return input, false
 	}
-	query := strings.TrimSpace(input.Query)
-	if query == "" || utf8.RuneCountInString(query) > 80 || strings.ContainsFunc(query, unicode.IsControl) {
+	input.Query = strings.TrimSpace(input.Query)
+	if input.Query == "" || utf8.RuneCountInString(input.Query) > 80 || strings.ContainsFunc(input.Query, unicode.IsControl) {
 		fail(w, 400, "请输入 1 到 80 个字符的关键词")
-		return
+		return input, false
 	}
-	body, _ := json.Marshal(map[string]any{"keywords": []string{query}, "limit": 5, "detail": true})
-	job, status, err := s.magnets.call(r.Context(), http.MethodPost, magJobs, bytes.NewReader(body))
-	if err != nil || status != http.StatusAccepted || !magJobID.MatchString(job.Job) {
-		searchFailure(w, status)
-		return
-	}
-	key := rand.Text()
-	now := time.Now()
-	m := s.magnets
+	return input, true
+}
+
+// Reserve a handle before the POST. Two tabs can join an in-flight search
+// without racing to start two crawler jobs. Never share searches across users.
+func (m *magSearch) reserve(owner int64, input searchRequest, now time.Time) (string, searchJob, bool) {
+	q := strings.ToLower(strings.Join(strings.Fields(input.Query), " "))
 	m.mu.Lock()
-	for id, v := range m.jobs {
-		if !now.Before(v.until) {
-			delete(m.jobs, id)
+	defer m.mu.Unlock()
+	var oldest string
+	for key, job := range m.jobs {
+		if !now.Before(job.until) {
+			delete(m.jobs, key)
+			continue
+		}
+		if job.owner == owner && job.query == q {
+			if !input.Refresh || job.items == nil {
+				return key, job, false
+			}
+			delete(m.jobs, key)
+			continue
+		}
+		if job.items != nil && (oldest == "" || job.until.Before(m.jobs[oldest].until)) {
+			oldest = key
 		}
 	}
-	m.jobs[key] = searchJob{owner: owner, upstream: job.Job, until: now.Add(searchLifetime)}
-	m.mu.Unlock()
-	write(w, http.StatusAccepted, map[string]string{"key": key, "state": "running"})
+	if len(m.jobs) >= 128 {
+		if oldest == "" {
+			return "", searchJob{}, false
+		}
+		delete(m.jobs, oldest)
+	}
+	key := rand.Text()
+	job := searchJob{owner: owner, query: q, until: now.Add(searchLifetime)}
+	m.jobs[key] = job
+	return key, job, true
+}
+
+func (s *Service) startSearch(w http.ResponseWriter, r *http.Request, owner int64) {
+	m := s.magnets
+	if m == nil {
+		fail(w, 503, "磁力搜索暂未配置")
+		return
+	}
+	input, ok := readSearch(w, r)
+	if !ok {
+		return
+	}
+	key, job, fresh := m.reserve(owner, input, time.Now())
+	if key == "" {
+		searchFailure(w, 429)
+		return
+	}
+	if fresh {
+		body, _ := json.Marshal(map[string]any{"keywords": []string{input.Query}, "limit": 5, "detail": true})
+		out, status, err := m.call(r.Context(), http.MethodPost, magJobs, bytes.NewReader(body))
+		m.mu.Lock()
+		if err != nil || status != http.StatusAccepted || !magJobID.MatchString(out.Job) {
+			delete(m.jobs, key)
+			m.mu.Unlock()
+			searchFailure(w, status)
+			return
+		}
+		job.upstream = out.Job
+		m.jobs[key] = job
+		m.mu.Unlock()
+	}
+	if job.items != nil {
+		write(w, 202, map[string]any{"key": key, "state": "done", "items": job.items, "cached": true})
+		return
+	}
+	write(w, 202, map[string]string{"key": key, "state": "running"})
 }
 
 func (s *Service) searchStatus(w http.ResponseWriter, r *http.Request, owner int64) {
@@ -127,8 +182,21 @@ func (s *Service) searchStatus(w http.ResponseWriter, r *http.Request, owner int
 		fail(w, 404, "搜索已过期，请重新搜索")
 		return
 	}
+	if job.items != nil {
+		write(w, 200, map[string]any{"state": "done", "items": job.items, "cached": true})
+		return
+	}
+	if job.upstream == "" {
+		write(w, 200, map[string]any{"state": "running", "items": []magResult{}})
+		return
+	}
 	out, status, err := m.call(r.Context(), http.MethodGet, magJobs+"/"+job.upstream+"/results", nil)
 	if err != nil || status != http.StatusOK || out.Job != job.upstream {
+		if status == http.StatusNotFound {
+			m.mu.Lock()
+			delete(m.jobs, r.PathValue("key"))
+			m.mu.Unlock()
+		}
 		searchFailure(w, status)
 		return
 	}
@@ -155,6 +223,25 @@ func (s *Service) searchStatus(w http.ResponseWriter, r *http.Request, owner int
 		}
 		item.ListSize = ""
 		items = append(items, item)
+		if len(items) == 5 {
+			break
+		}
+	}
+	if out.State != "running" {
+		key := r.PathValue("key")
+		m.mu.Lock()
+		if current, ok := m.jobs[key]; ok && current.items == nil {
+			if out.State == "done" {
+				current.items = items
+				if len(items) == 0 {
+					current.until = time.Now().Add(45 * time.Second)
+				}
+				m.jobs[key] = current
+			} else {
+				delete(m.jobs, key)
+			}
+		}
+		m.mu.Unlock()
 	}
 	write(w, 200, map[string]any{"state": out.State, "items": items})
 }

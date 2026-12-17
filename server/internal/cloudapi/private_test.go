@@ -7,7 +7,30 @@ import (
 	"time"
 
 	"github.com/SheltonZhu/115driver/pkg/driver"
+	"github.com/nathanxiangang-web/cilihub/server/internal/store"
 )
+
+func TestStallVisibility(t *testing.T) {
+	zero := int64(0)
+	speed := int64(333)
+	task := store.CloudTask{ID: 1, Owner: 7, State: "downloading", Rate: &zero, Peers: &zero, IdleSeconds: 299}
+	if view(task).IdleMinutes != 0 {
+		t.Fatal("premature stall")
+	}
+	task.IdleSeconds = 300
+	if got := view(task); got.IdleMinutes != 5 || got.Peers == nil || got.Rate == nil {
+		t.Fatal("missing stall hint")
+	}
+	task.Rate = &speed
+	if view(task).IdleMinutes != 0 {
+		t.Fatal("stalled while downloading")
+	}
+	task.Rate = &zero
+	task.Owner = 0
+	if got := view(task); got.IdleMinutes != 0 || got.Peers != nil || got.Rate != nil {
+		t.Fatal("private fields appeared on collector")
+	}
+}
 
 func TestPrivateDirectoryProbe(t *testing.T) {
 	var calls int

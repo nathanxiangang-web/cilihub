@@ -3,6 +3,7 @@ import { IBack, ICloudDownload, IInfo, ILink, IRefresh } from "../icons";
 import { useStore } from "../store";
 import { isActive, queueCloudDownload, type CloudList, type CloudTask } from "../cloudDownloadsApi";
 import { useCloudTasks } from "../useCloudTasks";
+import AlternateSources from "../components/AlternateSources";
 import CloudPlayer from "../components/CloudPlayer";
 import { action, PlayButton, TaskStatus } from "../components/CloudTaskView";
 
@@ -15,12 +16,13 @@ const filters = [
 type Filter = typeof filters[number][0];
 
 function PrivateDownloads({ active }: { active: boolean }) {
+  const [alternative, setAlternative] = useState<CloudTask>();
   const [filter, setFilter] = useState<Filter>("all");
   const [cursors, setCursors] = useState<number[]>([0]);
   const cursor = cursors[cursors.length - 1];
   const [submitted, setSelected] = useState<CloudTask>();
   const focus = submitted ? "&focus=" + submitted.id : "";
-  const { data, error, loading, refresh } = useCloudTasks<CloudList>(active, `?before=${cursor}&filter=${filter}${focus}`);
+  const { data, error, loading, refresh } = useCloudTasks<CloudList>(active && !alternative, `?before=${cursor}&filter=${filter}${focus}`);
   const [magnet, setMagnet] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -59,6 +61,15 @@ function PrivateDownloads({ active }: { active: boolean }) {
     }
   }
 
+  if (alternative) return <AlternateSources task={alternative} active={active} close={() => setAlternative(undefined)} />;
+
+  function taskAction(task: CloudTask) {
+    if (task.idle_minutes || task.state === "failed" || task.state === "no_mp4") {
+      return <button type="button" className={action + " bg-s3 text-primary"} onClick={() => setAlternative(task)}>找备用源</button>;
+    }
+    return <PlayButton task={task} onPlay={setPlayer} />;
+  }
+
   const tasks = data?.tasks ?? [];
   // A resubmitted link can belong to a much older page.
   const selected = data?.focused ?? submitted;
@@ -82,7 +93,7 @@ function PrivateDownloads({ active }: { active: boolean }) {
       {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
       {selected && outside && <div className="mt-3 flex items-center justify-between gap-3 border-t border-on/10 pt-3">
         <div className="min-w-0"><h3 className="break-all text-sm font-semibold">{selected.title}</h3><TaskStatus task={selected} /></div>
-        <PlayButton task={selected} onPlay={setPlayer} />
+        {taskAction(selected)}
       </div>}
     </form>
 
@@ -113,7 +124,7 @@ function PrivateDownloads({ active }: { active: boolean }) {
           <h3 className="break-all text-[15px] font-semibold leading-6">{task.title}</h3>
           <TaskStatus task={task} />
         </div>
-        <PlayButton task={task} onPlay={setPlayer} />
+        {taskAction(task)}
       </li>)}
     </ul>
     <div className="mt-3 flex justify-between gap-2">
@@ -122,7 +133,8 @@ function PrivateDownloads({ active }: { active: boolean }) {
         setCursors(c => [...c, tasks[tasks.length - 1].id]); setSelected(undefined); setNotice("");
       }}>更早的任务</button>}
     </div>
-    {active && player && <CloudPlayer task={player} onClose={() => setPlayer(undefined)} />}
+    {active && player && <CloudPlayer task={player} onClose={() => setPlayer(undefined)}
+      onAlternative={() => { setAlternative(player); setPlayer(undefined); }} />}
   </>;
 }
 

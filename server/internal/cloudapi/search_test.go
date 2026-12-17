@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nathanxiangang-web/cilihub/server/internal/store"
 )
@@ -17,6 +19,7 @@ import (
 func TestMagSearchOwnerAndResults(t *testing.T) {
 	const key = "synthetic-magcraw-api-key-for-testing"
 	magnet := "magnet:?xt=urn:btih:" + strings.Repeat("a", 40)
+	var posts atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			w.WriteHeader(401)
@@ -24,6 +27,7 @@ func TestMagSearchOwnerAndResults(t *testing.T) {
 		}
 		switch {
 		case r.Method == "POST" && r.URL.Path == magJobs:
+			posts.Add(1)
 			var body struct{ Keywords []string }
 			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Keywords) != 1 || body.Keywords[0] != "测试影片" {
 				w.WriteHeader(400)
@@ -74,10 +78,44 @@ func TestMagSearchOwnerAndResults(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &handle); err != nil || handle.Key == "" || handle.Key == "j123" {
 		t.Fatal("invalid search handle")
 	}
+	again := call("POST", path, body, "10", 202)
+	if !strings.Contains(again.Body.String(), handle.Key) || posts.Load() != 1 {
+		t.Fatal("duplicate in-flight search")
+	}
 	call("GET", path+"/"+handle.Key, "", "11", 404)
 	results := call("GET", path+"/"+handle.Key, "", "10", 200)
 	var data magResponse
 	if err := json.Unmarshal(results.Body.Bytes(), &data); err != nil || data.State != "done" || len(data.Items) != 1 || data.Items[0].Title != "测试影片" {
 		t.Fatalf("incorrect normalized results: %s", results.Body)
+	}
+	cached := call("POST", path, body, "10", 202)
+	if !strings.Contains(cached.Body.String(), `"cached":true`) || !strings.Contains(cached.Body.String(), magnet) || posts.Load() != 1 {
+		t.Fatal("cache missed")
+	}
+	call("POST", path, body, "11", 202)
+	if posts.Load() != 2 {
+		t.Fatal("shared between accounts")
+	}
+	call("POST", path, `{"query":"测试影片","refresh":true}`, "10", 202)
+	if posts.Load() != 3 {
+		t.Fatal("refresh did not reach upstream")
+	}
+}
+
+func TestSearchLifetimeAndLimits(t *testing.T) {
+	m := &magSearch{jobs: map[string]searchJob{}}
+	now := time.Now()
+	first, _, _ := m.reserve(1, searchRequest{Query: "Nova    3"}, now)
+	if key, _, created := m.reserve(1, searchRequest{Query: "nova 3"}, now); created || first != key {
+		t.Fatal("normalization failed")
+	}
+	if _, _, created := m.reserve(1, searchRequest{Query: "nova 3"}, now.Add(searchLifetime)); !created {
+		t.Fatal("expired response served")
+	}
+	for i := 0; i < 200; i++ {
+		m.reserve(1, searchRequest{Query: strconv.Itoa(i)}, now)
+	}
+	if len(m.jobs) != 128 {
+		t.Fatal("job bound", len(m.jobs))
 	}
 }

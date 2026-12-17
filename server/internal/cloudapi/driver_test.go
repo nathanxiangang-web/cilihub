@@ -27,7 +27,7 @@ func TestProviderRequiresExactFolder(t *testing.T) {
 		case "1":
 			task = `{"info_hash":"` + hash + `","wp_path_id":"111","status":2,"percentDone":100}`
 		case "2":
-			task = `{"info_hash":"` + strings.ToUpper(hash) + `","wp_path_id":"222","status":1,"percentDone":57.5}`
+			task = `{"info_hash":"` + strings.ToUpper(hash) + `","wp_path_id":"222","status":1,"percentDone":57.5,"rateDownload":24576,"peers":3}`
 		default:
 			t.Fatalf("unexpected offline page: %s", r.URL.Query().Get("page"))
 		}
@@ -36,7 +36,7 @@ func TestProviderRequiresExactFolder(t *testing.T) {
 	})
 	s := &sdk{client: driver.New(driver.WithClient(&http.Client{Transport: transport}))}
 	task, foreign, err := s.find(context.Background(), hash, "222")
-	if err != nil || foreign || task == nil || task.state != "downloading" || task.percent == nil || *task.percent != 57.5 || calls != 2 {
+	if err != nil || foreign || task == nil || task.state != "downloading" || task.percent == nil || *task.percent != 57.5 || task.rate == nil || *task.rate != 24576 || task.peers == nil || *task.peers != 3 || calls != 2 {
 		t.Fatalf("progress from exact folder missing: %+v, %v, %v (%d requests)", task, foreign, err, calls)
 	}
 	task, foreign, err = s.find(context.Background(), hash, "333")

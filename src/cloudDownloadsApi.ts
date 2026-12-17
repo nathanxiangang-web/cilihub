@@ -4,6 +4,7 @@ export type CloudFile = { name: string; size: number; url: string };
 export type CloudTask = {
   id: number; library?: boolean; title: string; state: string; message: string;
   progress: number | null; files: CloudFile[];
+  bytes_per_second?: number; peers?: number; idle_minutes?: number;
 };
 type Capability = { enabled: boolean; unavailable_reason?: string };
 export type CloudList = Capability & { tasks: CloudTask[]; focused?: CloudTask; has_more: boolean };

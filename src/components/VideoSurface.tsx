@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, forwardRef, useState } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
 import { isLocalMedia, isOpenListLibrary, platform, playlist } from "../api";
 import { mediaResource, observeHls, usePlayerDiagnostics } from "../playbackDiagnostics";
 import { usePlaybackActivity } from "../usePlaybackActivity";
@@ -60,6 +60,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const recoverTimerRef = useRef<number | null>(null);
   const lastSizeRef = useRef({ w: 0, h: 0 });
   const [ready, setReady] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const libraryVideo = isOpenListLibrary && /^\/media\/library\/\d+$/.test(src);
   const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) });
   const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace });
 
@@ -122,6 +124,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           return;
         } catch { /* ignore */ }
       }
+      if (libraryVideo) {
+        setRetry(n => n + 1);
+        v.src = src + "?fresh=1";
+      }
       v.load();
       if (cur > 0) {
         try { v.currentTime = cur; } catch { /* ignore */ }
@@ -147,7 +153,6 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     const openListFile = isOpenListLibrary && /^\/media\/library\/\d+$/.test(url);
     const useHls = !openListFile && !url.includes("/seg?u=");
     const isIos = platform === "ios";
-    trace("source.load", { engine: useHls && Hls.isSupported() ? "hls.js" : "native", auto_play: autoPlay, resource: mediaResource(src) });
 
     /* 换源时先把音量/倍速套回去：hls 重新 attach 后浏览器会把它们重置成默认值 */
     const applySettings = () => {
@@ -159,7 +164,17 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     };
     applySettings();
 
-    if (useHls && Hls.isSupported()) {
+    let disposed = false;
+    // Plain library MP4s can start without fetching the HLS engine.
+    const attach = (Hls: typeof import("hls.js").default | null) => {
+      if (disposed) return;
+      const supported = Hls?.isSupported();
+      trace("source.load", { engine: supported ? "hls.js" : "native", auto_play: autoPlay, resource: mediaResource(src) });
+      if (!Hls || !supported) {
+        video.src = url;
+        if (autoPlay) activity.play("native_autoplay", true);
+        return;
+      }
       const hls = new Hls({
         // 禁用从插播/内容引导 JSON 派生直连 URL 的可选功能。
         interstitialsController: undefined,
@@ -253,12 +268,12 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           hlsRef.current = null;
         }
       });
-    } else {
-      video.src = url;
-      if (autoPlay) activity.play("native_autoplay", true);
-    }
+    };
+    if (useHls) void import("hls.js").then(module => attach(module.default), () => attach(null));
+    else attach(null);
 
     return () => {
+      disposed = true;
       trace("source.cleanup");
       if (recoverTimerRef.current) {
         window.clearTimeout(recoverTimerRef.current);
@@ -268,6 +283,19 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
+
+  // A pending MP4 request can hang without ever firing a media error. Keep
+  // recovery manual so a paused or hidden video never restarts by itself.
+  useEffect(() => {
+    if (!libraryVideo || !active || !autoPlay) return;
+    const timer = window.setTimeout(() => {
+      const v = videoRef.current;
+      if (v && !v.paused && !v.error && v.readyState < 2 && !v.currentTime) {
+        onError?.("首帧加载超过 15 秒，可以重新获取播放地址。");
+      }
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [src, active, autoPlay, retry, libraryVideo]);
 
   useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
   useEffect(() => { if (videoRef.current) videoRef.current.volume = volume; }, [volume]);
@@ -349,7 +377,14 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           reapply(v);
           reportSizeAndDuration(v);
         }}
-        onPlay={() => { if (activity.isActive()) onPlaying?.(); }}
+        onError={e => {
+          if (libraryVideo && activity.isActive() && e.currentTarget.error) onError?.("无法读取片库视频，请重新获取播放地址。");
+        }}
+        onPlay={e => {
+          if (!activity.isActive()) return;
+          if (libraryVideo && e.currentTarget.readyState < 2) onWaiting?.();
+          else onPlaying?.();
+        }}
         onPause={() => onPause?.()}
         onWaiting={(e) => {
           const v = e.target as HTMLVideoElement;

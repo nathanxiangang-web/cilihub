@@ -1,6 +1,7 @@
 import { invoke } from "./rpc";
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
+import { version as hlsVersion } from "hls.js/package.json";
 import type { FragBufferedData, FragLoadedData, FragLoadingData } from "hls.js";
 
 type Data = Record<string, unknown>;
@@ -55,7 +56,7 @@ export async function flushPlaybackLog() {
 export function initPlaybackLog() {
   return init ??= playbackLogApi.status().then(saved => {
     publish({ ...saved, ready: true });
-    tracePlayback("app.start", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: Hls.version, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
+    tracePlayback("app.start", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: hlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
   }).catch(() => { init = undefined; publish({ error: "无法读取诊断日志设置" }); });
 }
 
@@ -66,7 +67,7 @@ export async function setPlaybackLog(on: boolean) {
     await flushPlaybackLog();
     const saved = await playbackLogApi.set(on);
     publish({ ...saved, pending: false });
-    tracePlayback("app.snapshot", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: Hls.version, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
+    tracePlayback("app.snapshot", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: hlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
   } finally { if (state.pending) publish({ pending: false }); }
 }
 
@@ -188,6 +189,7 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
 }
 
 export function observeHls(hls: Hls, trace: (event: string, data?: Data) => void) {
+  const Hls = hls.constructor as typeof import("hls.js").default;
   hls.on(Hls.Events.MEDIA_ATTACHED, (_event, data) => {
     const source = data.mediaSource;
     engines.set(hls, source?.constructor.name || "MediaSource");

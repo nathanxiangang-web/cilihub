@@ -114,6 +114,9 @@ func TestCloudDownloadFlow(t *testing.T) {
 	}
 	body := `{"magnet":"magnet:?xt=urn:btih:` + strings.Repeat("1", 40) + `&dn=Demo"}`
 	call("GET", privatePath, "", nil, false, 401)
+	call("POST", privatePath+"/library", `{"query":"demo"}`, nil, false, 401)
+	call("POST", privatePath+"/library", `{"query":""}`, first, false, 400)
+	call("POST", privatePath+"/library", `{"query":"demo"}`, first, false, 200)
 	provider.problem = invalidPrivateRoot
 	call("POST", privatePath, body, first, false, 503)
 	if r := call("GET", privatePath, "", first, false, 200); !strings.Contains(r.Body.String(), `"enabled":false`) || !strings.Contains(r.Body.String(), `"tasks":[]`) {

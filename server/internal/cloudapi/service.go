@@ -19,6 +19,7 @@ type taskStore interface {
 	ReservePublication(store.CloudTask) (bool, error)
 	QueueCloud(int64, string, string, string, string, string) (store.CloudTask, bool, error)
 	CloudTask(int64, int64) (store.CloudTask, error)
+	QuickVideos(string) ([]store.LibraryMatch, error)
 	PlayableMagnets([]string) (map[string]store.LibraryMatch, error)
 	CloudMatches(int64, []string) ([]store.CloudTask, error)
 	CloudTasks(int64, int64, []string) ([]store.CloudTask, error)
@@ -29,6 +30,7 @@ type taskStore interface {
 type remoteTask struct {
 	state, outputID string
 	percent         *float64
+	rate, peers     *int64
 }
 type provider interface {
 	privateProblem(context.Context) string
@@ -190,6 +192,7 @@ func (s *Service) advance(ctx context.Context, task store.CloudTask) {
 		s.index(ctx, task)
 		return
 	}
+	task.Rate, task.Peers = nil, nil
 	remote, _, err := s.source.find(ctx, task.Hash, task.Folder)
 	if err != nil {
 		s.update(task, task.State, "115 状态暂时无法读取，稍后刷新")
@@ -204,6 +207,7 @@ func (s *Service) advance(ctx context.Context, task store.CloudTask) {
 
 func (s *Service) applyRemote(ctx context.Context, task store.CloudTask, remote *remoteTask) {
 	task.Progress = remote.percent
+	task.Rate, task.Peers = remote.rate, remote.peers
 	switch remote.state {
 	case "done":
 		if task.SharedFolder {
