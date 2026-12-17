@@ -7,7 +7,7 @@ export type CloudTask = {
   bytes_per_second?: number; peers?: number; idle_minutes?: number;
 };
 type Capability = { enabled: boolean; unavailable_reason?: string };
-export type CloudList = Capability & { tasks: CloudTask[]; focused?: CloudTask; has_more: boolean };
+export type CloudList = Capability & { tasks: CloudTask[]; focused?: CloudTask; has_more: boolean; history_count: number };
 export type Matches = Capability & { matches: Record<string, CloudTask> };
 export const isActive = (task: CloudTask) => !["ready", "failed", "no_mp4", "cancelled"].includes(task.state);
 

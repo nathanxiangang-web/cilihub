@@ -135,6 +135,27 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const episodes = detail?.episodes || [];
   const post = posts[curId];
+  const nextId = videoIds[index + 1];
+  const nextEp = epMap[nextId] || 1;
+  const nextKey = `${nextId}:${nextEp}`;
+  const [primed, setPrimed] = useState("");
+  const watched = time >= 1.5 && liveRef.current.id === curId && liveRef.current.ep === curEp;
+
+  // Warm only the immediate neighbour after playback has actually started.
+  useEffect(() => {
+    if (!isOpenListLibrary || kind !== "video" || !active || fs || !watched || !nextId ||
+        document.hidden || videoRef.current?.el()?.paused) return;
+    const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (net?.saveData || /2g|3g/.test(net?.effectiveType || "")) return;
+    const job = new AbortController();
+    api.play(nextId, nextEp).then(({ video_url: url }) => {
+      if (job.signal.aborted || document.hidden || videoRef.current?.el()?.paused || !/^\/media\/library\/\d+$/.test(url)) return;
+      setPlayUrls(m => ({ ...m, [nextKey]: url }));
+      if (isDesktop) setPrimed(nextKey);
+      else return fetch(url + "?prepare=1", { method: "HEAD", cache: "no-store", redirect: "manual", signal: job.signal });
+    }).catch(() => { /* A normal play request can still succeed. */ });
+    return () => job.abort();
+  }, [active, fs, kind, watched, nextId, nextEp, nextKey, isDesktop]);
 
   /* 观看进度：onTime 里每 5 秒落一次；拖动进度条期间忽略底层 timeupdate 防止进度条回跳 */
   const onTimeTick = (t: number) => {
@@ -326,6 +347,8 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
     }
   }, [isDesktop, fs, isLandscapeVideo]);
 
+  const visibleIndex = useRef(index);
+  visibleIndex.current = index;
   /* 全屏切换或视口旋转后校准滚动容器 scrollTop：
      - 进入全屏时非当前项已隐藏，当前项位于顶部 scrollTop = 0；
      - 退出全屏回到竖屏列表时，立即将 scrollTop 重新对齐到 index * clientHeight，防止错位到其它视频封面。 */
@@ -336,10 +359,11 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
       el.scrollTop = 0;
       return undefined;
     }
+    const initial = visibleIndex.current;
     const syncScroll = () => {
       const box = boxRef.current;
-      if (!box || fs) return;
-      box.scrollTop = index * (box.clientHeight || 1);
+      if (!box || fs || initial !== visibleIndex.current) return;
+      box.scrollTop = initial * (box.clientHeight || 1);
     };
     syncScroll();
     const raf = requestAnimationFrame(syncScroll);
@@ -350,7 +374,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [fs, vpLandscape, index]);
+  }, [fs, vpLandscape]);
 
   /* 滚动定位（全屏或缩放手势期间锁定索引，避免容器尺寸变化误触发翻页） */
   const onScroll = useCallback(() => {
@@ -408,7 +432,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   /* 拉播放地址 */
   useEffect(() => {
     if (!curId) return;
-    if (playUrls[playKey]) return;
+    if (playUrls[playKey]) { addHistory(curId, curEp); return; }
     let alive = true;
     api.play(curId, curEp)
       .then((info) => {
@@ -844,13 +868,15 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
         style={{ right: isDesktop && panel ? 372 : 0, transition: "right .3s cubic-bezier(.2,0,0,1)" }}>
         {videoIds.map((vid, i) => {
           const isActive = i === index;
+          const prime = active && !fs && i === index + 1 && primed === nextKey;
+          const slideUrl = isActive ? playUrl : prime ? playUrls[nextKey] : "";
           return (
             <section
               key={vid}
               style={!isActive && fs ? { display: "none" } : openListLayout ? { paddingBottom: openListBottom } : undefined}
               className={`relative w-full h-full snap-start snap-always ${fs && isActive ? "" : "overflow-hidden"} ${openListLayout ? "openlist-feed-slide" : ""}`}>
-              {isActive && playUrl ? (
-                <div className={openListLayout ? "openlist-video-stage" : rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")}>
+              {slideUrl ? (
+                <div inert={!isActive} className={openListLayout ? "openlist-video-stage" : rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")}>
                   <div
                     className="absolute inset-0 overflow-hidden"
                     style={{ touchAction: fs || zoom.scale > 1.05 ? "none" : "pan-y" }}
@@ -864,13 +890,13 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     onPointerCancel={(e) => onUp(e, true)}
                     onLostPointerCapture={(e) => onUp(e, true)}>
                     <VideoSurface
-                      ref={videoRef}
-                      src={playUrl}
-                      poster={fs ? undefined : posterUrl}
-                      autoPlay
-                      active={active}
-                      diagnosticContext={{ active, view: mode, kind, video_id: curId, episode: curEp }}
-                      muted={muted}
+                      ref={isActive ? videoRef : undefined}
+                      src={slideUrl}
+                      poster={fs || !isActive ? undefined : posterUrl}
+                      autoPlay={isActive}
+                      active={active && isActive}
+                      diagnosticContext={{ active: active && isActive, view: mode, kind, video_id: vid, episode: epMap[vid] || 1 }}
+                      muted={!isActive || muted}
                       volume={volume}
                       rate={effRate}
                       fit={effectiveFit}
@@ -879,17 +905,18 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       panY={zoom.y}
                       isGesturing={zoom.gesturing}
                       onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
-                      onTime={onTimeTick}
-                      onDuration={onDurationTick}
-                      onSize={(w, h) => setVsize({ w, h })}
+                      onTime={isActive ? onTimeTick : undefined}
+                      onDuration={isActive ? onDurationTick : undefined}
+                      onSize={isActive ? (w, h) => setVsize({ w, h }) : undefined}
                       onPlaying={() => { setPaused(false); setWaiting(false); setErr(""); }}
-                      onPause={() => setPaused(true)}
-                      onWaiting={() => setWaiting(true)}
+                      onPause={isActive ? () => setPaused(true) : undefined}
+                      onWaiting={isActive ? () => setWaiting(true) : undefined}
                       onEnded={() => { const next = episodes.find((e) => e.ep_num === curEp + 1); if (next) pickEp(next.ep_num); }}
-                      onError={(m) => setErr(m)}
+                      onError={isActive ? setErr : undefined}
                     />
                   </div>
 
+                  {isActive && <>
                   {/* 横拖定位浮层 */}
                   {!isDesktop && scrub && (
                     <div className="absolute inset-0 z-30 flex flex-col items-center justify-center pointer-events-none" style={{ background: "rgba(0,0,0,.25)" }}>
@@ -917,11 +944,16 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     <div className="absolute inset-0 z-30 flex items-center justify-center">
                       <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2" style={{ background: "rgba(0,0,0,.74)" }}>
                         <span>视频暂时无法加载</span>
-                        <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{err}</span>
+                        <span className="text-xs hg-ink-2 max-w-[252px] text-center break-all">
+                          {/\.mkv$/i.test(episodes.find(e => e.ep_num === curEp)?.title || detail?.title || "")
+                            ? "浏览器可能不支持此 MKV 的编码，可用本地播放器打开原文件。" : err}
+                        </span>
                         <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                           onClick={() => { setErr(""); setWaiting(true); videoRef.current?.reload(); }}>
                           重新加载
                         </button>
+                        {/^\/media\/library\/\d+$/.test(playUrl) &&
+                          <a className="px-4 py-2 hg-link underline" href={playUrl + "?fresh=1"} target="_blank" rel="noopener noreferrer">打开原文件</a>}
                       </div>
                     </div>
                   )}
@@ -1005,6 +1037,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       </div>
                     </>
                   )}
+                  </>}
                 </div>
               ) : (
                 <div className="absolute inset-0">

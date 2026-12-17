@@ -22,6 +22,8 @@ type taskStore interface {
 	QuickVideos(string) ([]store.LibraryMatch, error)
 	PlayableMagnets([]string) (map[string]store.LibraryMatch, error)
 	CloudMatches(int64, []string) ([]store.CloudTask, error)
+	CloudHistoryCount(int64) (int64, error)
+	ClearCloudHistory(int64) (int64, error)
 	CloudTasks(int64, int64, []string) ([]store.CloudTask, error)
 	PendingCloud(collectorEnabled, privateEnabled bool) ([]store.CloudTask, error)
 	UpdateCloud(store.CloudTask, string, string) (bool, error)

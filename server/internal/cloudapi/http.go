@@ -68,6 +68,7 @@ func (s *Service) register(mux *http.ServeMux, identify identityFunc) {
 	}
 	mux.Handle("GET "+privatePath, private(s.list))
 	mux.Handle("POST "+privatePath, private(s.queue))
+	mux.Handle("DELETE "+privatePath+"/history", private(s.clearHistory))
 	mux.Handle("POST "+privatePath+"/search", private(s.startSearch))
 	mux.Handle("POST "+privatePath+"/library", private(s.quickVideos))
 	mux.Handle("POST "+privatePath+"/matches", private(s.matches))

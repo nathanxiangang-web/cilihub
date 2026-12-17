@@ -47,6 +47,7 @@ type CloudTask struct {
 	Files                                                      []CloudFile
 	Rate, Peers                                                *int64
 	IdleSeconds                                                int64
+	HistoryHidden                                              bool
 }
 
 var cloudSchema = []string{
@@ -61,6 +62,7 @@ var cloudSchema = []string{
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS output_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS collector_name TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS collector_started_at TIMESTAMPTZ`,
+	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS history_hidden_at TIMESTAMPTZ`,
 	`ALTER TABLE cloud_tasks ADD COLUMN IF NOT EXISTS idle_since TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS download_rate BIGINT, ADD COLUMN IF NOT EXISTS peer_count BIGINT`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS cloud_collector_name ON cloud_tasks(collector_name)
@@ -71,12 +73,12 @@ var cloudSchema = []string{
  WHERE state IN ('queued','submitting','provider_queued','downloading','indexing','uncertain')`,
 }
 
-const cloudColumns = `id,owner_id,info_hash,magnet,identity,title,folder_key,folder_id,state,message,shared_folder,output_id,collector_name,progress,files,download_rate,peer_count,COALESCE(floor(extract(epoch FROM now()-idle_since))::bigint,0)`
+const cloudColumns = `id,owner_id,info_hash,magnet,identity,title,folder_key,folder_id,state,message,shared_folder,output_id,collector_name,progress,files,download_rate,peer_count,COALESCE(floor(extract(epoch FROM now()-idle_since))::bigint,0),history_hidden_at IS NOT NULL`
 
 func scanCloud(row interface{ Scan(...any) error }) (CloudTask, error) {
 	var task CloudTask
 	var files []byte
-	err := row.Scan(&task.ID, &task.Owner, &task.Hash, &task.Magnet, &task.Identity, &task.Title, &task.Key, &task.Folder, &task.State, &task.Message, &task.SharedFolder, &task.OutputID, &task.CollectorName, &task.Progress, &files, &task.Rate, &task.Peers, &task.IdleSeconds)
+	err := row.Scan(&task.ID, &task.Owner, &task.Hash, &task.Magnet, &task.Identity, &task.Title, &task.Key, &task.Folder, &task.State, &task.Message, &task.SharedFolder, &task.OutputID, &task.CollectorName, &task.Progress, &files, &task.Rate, &task.Peers, &task.IdleSeconds, &task.HistoryHidden)
 	if errors.Is(err, sql.ErrNoRows) {
 		return task, ErrNotFound
 	}
@@ -103,6 +105,10 @@ func (s *Store) QueueCloud(owner int64, hash, magnet, identity, title, filename 
 	task, err = scanCloud(s.db.QueryRow(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND
  (info_hash=$2 OR ((($3<>'' AND identity=$3) OR ($4<>'' AND collector_name=$4)) AND state NOT IN ('failed','no_mp4')))
  ORDER BY (info_hash=$2) DESC,id LIMIT 1`, owner, hash, identity, name))
+	if err == nil && owner > 0 && task.HistoryHidden {
+		_, err = s.db.Exec("UPDATE cloud_tasks SET history_hidden_at=NULL WHERE owner_id=$1 AND id=$2", owner, task.ID)
+		task.HistoryHidden = false
+	}
 	return task, false, err
 }
 
@@ -115,7 +121,24 @@ func (s *Store) CloudMatches(owner int64, hashes []string) ([]CloudTask, error) 
 }
 
 func (s *Store) CloudTasks(owner, before int64, states []string) ([]CloudTask, error) {
-	return s.cloudRows(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND ($2=0 OR id<$2) AND ($3::text[] IS NULL OR state=ANY($3::text[])) ORDER BY id DESC LIMIT 101`, owner, before, states)
+	return s.cloudRows(`SELECT `+cloudColumns+` FROM cloud_tasks WHERE owner_id=$1 AND history_hidden_at IS NULL AND ($2=0 OR id<$2) AND ($3::text[] IS NULL OR state=ANY($3::text[])) ORDER BY id DESC LIMIT 101`, owner, before, states)
+}
+
+// Hiding a finished task preserves the unique hash and the file reference.
+const finishedHistory = "owner_id=$1 AND owner_id>0 AND history_hidden_at IS NULL AND state IN ('ready','failed','no_mp4','cancelled')"
+
+func (s *Store) CloudHistoryCount(owner int64) (int64, error) {
+	var n int64
+	err := s.db.QueryRow("SELECT count(*) FROM cloud_tasks WHERE "+finishedHistory, owner).Scan(&n)
+	return n, err
+}
+
+func (s *Store) ClearCloudHistory(owner int64) (int64, error) {
+	result, err := s.db.Exec("UPDATE cloud_tasks SET history_hidden_at=now() WHERE "+finishedHistory, owner)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (s *Store) PendingCloud(collectorEnabled, privateEnabled bool) ([]CloudTask, error) {

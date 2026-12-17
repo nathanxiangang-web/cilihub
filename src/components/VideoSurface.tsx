@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useRef, forwardRef, useState } f
 import type Hls from "hls.js";
 import { isLocalMedia, isOpenListLibrary, platform, playlist } from "../api";
 import { mediaResource, observeHls, usePlayerDiagnostics } from "../playbackDiagnostics";
+import { useDirectRecovery } from "../useDirectRecovery";
 import { usePlaybackActivity } from "../usePlaybackActivity";
 
 export type VideoHandle = {
@@ -60,10 +61,11 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const recoverTimerRef = useRef<number | null>(null);
   const lastSizeRef = useRef({ w: 0, h: 0 });
   const [ready, setReady] = useState(false);
-  const [retry, setRetry] = useState(0);
   const libraryVideo = isOpenListLibrary && /^\/media\/library\/\d+$/.test(src);
   const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) });
   const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace });
+
+  const direct = useDirectRecovery(videoRef, libraryVideo ? src : "", active, onError);
 
   const reportSizeAndDuration = (v: HTMLVideoElement) => {
     if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
@@ -125,8 +127,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         } catch { /* ignore */ }
       }
       if (libraryVideo) {
-        setRetry(n => n + 1);
-        v.src = src + "?fresh=1";
+        direct.retry();
+        return;
       }
       v.load();
       if (cur > 0) {
@@ -275,6 +277,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     return () => {
       disposed = true;
       trace("source.cleanup");
+      if (openListFile) {
+        video.removeAttribute("src");
+        video.load();
+      }
       if (recoverTimerRef.current) {
         window.clearTimeout(recoverTimerRef.current);
         recoverTimerRef.current = null;
@@ -284,18 +290,20 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
 
-  // A pending MP4 request can hang without ever firing a media error. Keep
-  // recovery manual so a paused or hidden video never restarts by itself.
+  // A primed neighbour reuses its media element on activation.
+  const previouslyPrimed = useRef(!autoPlay);
   useEffect(() => {
-    if (!libraryVideo || !active || !autoPlay) return;
-    const timer = window.setTimeout(() => {
-      const v = videoRef.current;
-      if (v && !v.paused && !v.error && v.readyState < 2 && !v.currentTime) {
-        onError?.("首帧加载超过 15 秒，可以重新获取播放地址。");
+    const video = videoRef.current;
+    if (previouslyPrimed.current && libraryVideo && active && autoPlay && video) {
+      if (video.error) direct.retry();
+      else if (!video.readyState) activity.play("prepared_video", true);
+      else {
+        lastSizeRef.current = { w: 0, h: 0 };
+        reportSizeAndDuration(video);
       }
-    }, 15000);
-    return () => window.clearTimeout(timer);
-  }, [src, active, autoPlay, retry, libraryVideo]);
+    }
+    previouslyPrimed.current = !autoPlay;
+  }, [active, autoPlay, src, libraryVideo]);
 
   useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
   useEffect(() => { if (videoRef.current) videoRef.current.volume = volume; }, [volume]);
@@ -337,7 +345,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         ref={videoRef}
         playsInline
         webkit-playsinline="true"
-        preload="auto"
+        preload={autoPlay ? "auto" : "metadata"}
         muted={muted}
         loop={loop}
         onClick={onClick}
@@ -377,9 +385,6 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           reapply(v);
           reportSizeAndDuration(v);
         }}
-        onError={e => {
-          if (libraryVideo && activity.isActive() && e.currentTarget.error) onError?.("无法读取片库视频，请重新获取播放地址。");
-        }}
         onPlay={e => {
           if (!activity.isActive()) return;
           if (libraryVideo && e.currentTarget.readyState < 2) onWaiting?.();
@@ -413,6 +418,13 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           }
         }}
       />
+      {active && (direct.phase === "refreshing" || direct.phase === "slow") && (
+        <div role="status" className="pointer-events-none absolute inset-x-0 top-[60%] text-center">
+          <span className="rounded-full bg-black/70 px-3 py-1.5 text-[13px] text-white">
+            {direct.phase === "refreshing" ? "正在重新连接…" : "网络较慢，正在缓冲…"}
+          </span>
+        </div>
+      )}
     </div>
   );
 });

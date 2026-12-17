@@ -16,7 +16,7 @@
 | `server/internal/filmcatalog/adapter.go` | 按库中可见性提供列表/详情接口，并为有效文件标识生成 302 |
 | `server/web/embed.go` | 将已构建的 Web 资源嵌入 Go 二进制 |
 
-目录按账号的相对路径只读读取。作品、集、分类与上下架状态全部存于 PostgreSQL（连接串 `CILIHUB_DATABASE_URL`，Go 侧驱动 `pgx/v5/stdlib`），是本项目唯一的运营数据来源。每次访问播放地址时，以浏览器的 User-Agent 向 OpenList 查询当前临时 URL，对允许的 HTTPS CDN 返回 302 空响应，视频字节不经过服务器。新增视频格式应同时更新目录筛选并验证浏览器播放。更新上游接口时在 OpenList 客户端适配，播放路由始终只接受库内的文件标识。
+目录按账号的相对路径只读读取。作品、集、分类与上下架状态全部存于 PostgreSQL（连接串 `CILIHUB_DATABASE_URL`，Go 侧驱动 `pgx/v5/stdlib`），是本项目唯一的运营数据来源。播放时按浏览器的 User-Agent 获取或短暂复用经校验的 OpenList 临时 URL，对允许的 HTTPS CDN 返回 302 空响应，视频字节不经过服务器。新增视频格式应同时更新目录筛选并验证浏览器播放。更新上游接口时在 OpenList 客户端适配，播放路由始终只接受库内的文件标识。
 
 ## 数据库
 
@@ -46,9 +46,19 @@
 
 默认监听服务器上的 `127.0.0.1:18792`。通过 SSH 转发到本机后访问该端口。用 `docker compose down` 停止服务（加 `-v` 会同时删除数据库卷，谨慎使用）。
 
+### 直接使用已发布的 Linux amd64 镜像
+
+完成上面的配置后，在 `.env` 设置 `CILIHUB_IMAGE=ghcr.io/nathanxiangang-web/cilihub:0.5.0` 和 `CILIHUB_PULL_POLICY=missing`，再执行 `docker compose up -d --wait`。升级前备份数据库、配置和数据卷中的 `secret.key`。正式环境建议锁定已验证的镜像摘要。
+
+要同时启用互动搜索，按下文配好云下载目录和密钥。将随机生成的搜索密钥保存为 `private/cloud/magcraw-key`，仅允许容器用户 10001 读取。执行以下命令可启动配套的 [搜索服务](https://github.com/nathanxiangang-web/magcraw/tree/release/cilihub-search)，无需给它提供 115 凭据，也不会启动定时采集。
+
+```sh
+docker compose -f compose.yaml -f compose.cloud.yaml -f compose.search.yaml up -d --wait
+```
+
 ## 从源码构建
 
-使用 Node.js 22、pnpm 10 和 Go 1.23 或更高版本。运行 `pnpm install --frozen-lockfile` 和 `pnpm run build` 将 Web 产物写入 Go 嵌入目录。进入 `server` 后运行 `go mod tidy`（首次拉取 `pgx/v5`）、`go test ./...` 和 `go build -o cilihub .`。直接运行二进制时，设置 `OPENLIST_ORIGIN`、`OPENLIST_FOLDER`、`OPENLIST_CDN_HOST`、`OPENLIST_CREDENTIALS_FILE`、`CILIHUB_DATABASE_URL`、`CILIHUB_LISTEN` 以及可选的 `CILIHUB_ADMIN_USER`、`CILIHUB_ADMIN_PASSWORD`。
+使用 Node.js 22、pnpm 10 和 Go 1.25 或更高版本。运行 `pnpm install --frozen-lockfile` 和 `pnpm run build` 将 Web 产物写入 Go 嵌入目录。进入 `server` 后运行 `go mod tidy`（首次拉取 `pgx/v5`）、`go test ./...` 和 `go build -o cilihub .`。直接运行二进制时，设置 `OPENLIST_ORIGIN`、`OPENLIST_FOLDER`、`OPENLIST_CDN_HOST`、`OPENLIST_CREDENTIALS_FILE`、`CILIHUB_DATABASE_URL`、`CILIHUB_LISTEN` 以及可选的 `CILIHUB_ADMIN_USER`、`CILIHUB_ADMIN_PASSWORD`。
 
 ## 来源与许可
 
@@ -70,6 +80,10 @@ Web 播放界面来自 [MovieHub](https://github.com/nathanxiangang-web/moviehub
 私人下载显示 115 报告的速度和来源数。连续 5 分钟速度为零且进度不变时，页面显示等待时间和「找备用源」。进度变化、恢复传输、状态读取失败或采样间隔超过 2 分钟均会重新计时。失败、无合格 MP4 和播放出错时也可查找其他资源。系统从标题提取可编辑的关键词，排除当前任务，保留原记录。新增下载需由用户选择。查找其他来源不会自动取消或重复下发任务。
 
 普通片库 MP4 播放时按需加载播放器依赖。搜索只匹配到一个本地视频时，页面会提前发出 HEAD 请求以准备播放地址，不预取视频文件。通过校验的公开片库地址最多复用 30 秒，按数据源、文件 ID、路径、节点和浏览器 User-Agent 区分。每次播放都会复查可见性，点击重试可重新取址。私人视频不使用此缓存。
+
+首页开始播放约 1.5 秒后尝试准备下一条。手机端只预取地址，桌面端请求视频元数据，省流量模式及浏览器报告的 2G、3G 连接会跳过。播放地址报错或缓冲停滞约 12 秒时，前台播放器会尝试重新取址一次。若浏览器不支持视频编码，可从片库错误提示中打开原文件，使用本地播放器播放。服务端不转码。
+
+在「云下载 → 我的任务」选择「清除记录」并确认，会从所有分页移除本账号已结束的任务，包括可播放、失败、无可用视频和已取消。排队、下载和核对中的任务不受影响。网盘文件、播放引用及去重信息保留。重新提交同一链接可恢复该记录，无需重复下载。此操作不影响定时采集。
 
 「我的下载」支持按状态筛选。在页面可见且有进行中任务时，每 15 秒更新进度。播放器支持选集、倍速和断点续播，进度按账号存储在当前浏览器，最多 80 条。115 可能在私人目录失效时返回成功并回落到根目录。服务端会对照返回的目录 ID，异常时暂停新提交，恢复后可刷新重试。
 

@@ -205,6 +205,24 @@ func TestCloudDownloadFlow(t *testing.T) {
 	if rr := call("GET", privatePath, "", second, false, 200); !strings.Contains(rr.Body.String(), `"state":"no_mp4"`) {
 		t.Fatal(rr.Body.String())
 	}
+	history := privatePath + "/history"
+	call("DELETE", history, "", nil, false, 401)
+	for _, want := range []string{`"cleared":1`, `"cleared":0`} {
+		if rr := call("DELETE", history, "", first, false, 200); !strings.Contains(rr.Body.String(), want) {
+			t.Fatal(rr.Body.String())
+		}
+	}
+	if rr := call("GET", privatePath+"?focus="+id, "", first, false, 200); !strings.Contains(rr.Body.String(), `"tasks":[]`) || strings.Contains(rr.Body.String(), "focused") {
+		t.Fatal(rr.Body.String())
+	}
+	if rr := call("GET", privatePath, "", second, false, 200); !strings.Contains(rr.Body.String(), `"history_count":1`) {
+		t.Fatal(rr.Body.String())
+	}
+	call("GET", play, "", first, false, 302)
+	call("POST", privatePath, body, first, false, 200)
+	if rr := call("GET", privatePath, "", first, false, 200); !strings.Contains(rr.Body.String(), "story.MP4") {
+		t.Fatal(rr.Body.String())
+	}
 }
 
 func TestMagnetBTIH(t *testing.T) {

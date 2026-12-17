@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IClose, IRefresh, IPlayF } from "../icons";
+import { useDirectRecovery } from "../useDirectRecovery";
 import { useStore } from "../store";
 import type { CloudTask } from "../cloudDownloadsApi";
 import { action, sizeText } from "./CloudTaskView";
@@ -19,14 +20,14 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
   const { user } = useStore();
   const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const started = useRef<HTMLVideoElement | null>(null);
   const [index, setIndex] = useState(0);
-  const [attempt, setAttempt] = useState(0);
   const [rate, setRate] = useState(1);
-  const [failed, setFailed] = useState(false);
   const [buffering, setBuffering] = useState(true);
-  const [slow, setSlow] = useState(false);
   const [resume, setResume] = useState(0);
   const file = task.files[index];
+  const direct = useDirectRecovery(video, file.url, true);
+  const failed = direct.phase === "failed";
   const key = "cilihub.cloud.position." + user?.id;
   const id = task.library ? "library/" + file.url.match(/^\/media\/library\/(\d+)$/)?.[1] : task.id + "/" + index;
   useEffect(() => {
@@ -34,11 +35,6 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
     el.showModal();
     return () => el.close();
   }, []);
-  useEffect(() => {
-    if (!buffering || failed) return;
-    const timer = window.setTimeout(() => setSlow(true), 15000);
-    return () => window.clearTimeout(timer);
-  }, [buffering, failed, index, attempt]);
   useLayoutEffect(() => {
     const el = video.current!;
     const remember = () => savePosition(key, id, el);
@@ -50,10 +46,12 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
       remember();
       el.pause();
     };
-  }, [key, id, attempt]);
+  }, [key, id]);
 
   function start(el: HTMLVideoElement) {
     el.playbackRate = rate;
+    if (started.current === el) return;
+    started.current = el;
     try {
       const position = Number(JSON.parse(localStorage.getItem(key) || "{}")[id]);
       if (position >= 5 && position < el.duration - 5) {
@@ -65,13 +63,10 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
 
   function ready() {
     setBuffering(false);
-    setSlow(false);
   }
 
   function change(next: number) {
     setBuffering(true);
-    setSlow(false);
-    setFailed(false);
     setResume(0);
     setIndex(next);
   }
@@ -83,21 +78,21 @@ export default function CloudPlayer({ task, onClose, onAlternative }: { task: Cl
       <button className={action + " hover:bg-s3"} aria-label="关闭视频" onClick={onClose}><IClose size={17} /></button>
     </div>
     <div className="relative bg-black">
-    <video ref={video} key={file.url + ":" + attempt} className="block aspect-video max-h-[60dvh] w-full" src={task.library && attempt ? file.url + "?fresh=1" : file.url}
+    <video ref={video} key={file.url} className="block aspect-video max-h-[60dvh] w-full" src={file.url}
       autoPlay playsInline controls preload="metadata" onLoadedMetadata={e => start(e.currentTarget)}
       onPause={e => savePosition(key, id, e.currentTarget)} onEnded={e => { savePosition(key, id, e.currentTarget); setResume(0); }}
       onWaiting={() => setBuffering(true)} onPlaying={ready} onCanPlay={ready}
-      onError={() => setFailed(true)} />
-    {buffering && !failed && <div className="pointer-events-none absolute inset-0 flex items-center justify-center" role="status">
+      />
+    {(buffering || direct.phase === "refreshing") && !failed && <div className="pointer-events-none absolute inset-0 flex items-center justify-center" role="status">
       <span className="flex items-center gap-2 rounded-full bg-black/75 px-4 py-2 text-sm text-white">
-        <IRefresh className="motion-safe:animate-spin" size={15} />正在缓冲…
+        <IRefresh className="motion-safe:animate-spin" size={15} />{direct.phase === "refreshing" ? "正在重新连接…" : direct.phase === "slow" ? "网络较慢，正在缓冲…" : "正在缓冲…"}
       </span>
     </div>}
     </div>
-    {failed || slow ? <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm" role="alert">
-      {failed ? "暂时无法播放，请重新获取播放地址。" : "缓冲时间较长，可以重新获取播放地址。"}
+    {failed ? <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm" role="alert">
+      暂时无法播放，请重试或更换资源。
       {onAlternative && <button className={action + " text-primary"} onClick={onAlternative}>找备用源</button>}
-      <button className={action + " bg-s3"} onClick={() => { change(index); setAttempt(a => a + 1); }}><IRefresh size={15} />重新播放</button>
+      <button className={action + " bg-s3"} onClick={() => { setBuffering(true); direct.retry(); }}><IRefresh size={15} />重新播放</button>
     </div> : <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]">
       {resume > 0 ? <button className={action + " text-primary"} onClick={() => {
         if (video.current) video.current.currentTime = 0;

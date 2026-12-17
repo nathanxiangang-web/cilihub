@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { IBack, ICloudDownload, IInfo, ILink, IRefresh } from "../icons";
+import { IBack, ICloudDownload, IInfo, ILink, IRefresh, ITrash } from "../icons";
 import { useStore } from "../store";
-import { isActive, queueCloudDownload, type CloudList, type CloudTask } from "../cloudDownloadsApi";
+import { cloudEndpoint, cloudRequest, isActive, queueCloudDownload, type CloudList, type CloudTask } from "../cloudDownloadsApi";
 import { useCloudTasks } from "../useCloudTasks";
 import AlternateSources from "../components/AlternateSources";
 import CloudPlayer from "../components/CloudPlayer";
@@ -27,6 +27,10 @@ function PrivateDownloads({ active }: { active: boolean }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [player, setPlayer] = useState<CloudTask>();
+  const confirmClear = useRef<HTMLDialogElement>(null);
+  const [clearNotice, setClearNotice] = useState("");
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState("");
   const submitting = useRef<AbortController | null>(null);
   useEffect(() => () => submitting.current?.abort(), []);
   useEffect(() => { if (!active) setPlayer(undefined); }, [active]);
@@ -35,6 +39,7 @@ function PrivateDownloads({ active }: { active: boolean }) {
     setFilter(key);
     setCursors([0]);
     setSelected(undefined);
+    setClearNotice("");
     setNotice("");
   }
 
@@ -58,6 +63,29 @@ function PrivateDownloads({ active }: { active: boolean }) {
     } finally {
       submitting.current = null;
       if (!job.signal.aborted) setBusy(false);
+    }
+  }
+
+  async function clearHistory() {
+    if (submitting.current || clearing) return;
+    const job = new AbortController();
+    submitting.current = job;
+    setClearing(true);
+    setClearError("");
+    try {
+      const { cleared } = await cloudRequest<{ cleared: number }>(cloudEndpoint + "/history", {
+        method: "DELETE", signal: job.signal,
+      });
+      if (job.signal.aborted) return;
+      confirmClear.current?.close();
+      chooseFilter("all");
+      setClearNotice(cleared ? `已清除 ${cleared} 条历史记录` : "没有可清除的历史记录");
+      refresh();
+    } catch (err) {
+      if (!job.signal.aborted) setClearError(err instanceof Error ? err.message : "清除失败，请重试");
+    } finally {
+      submitting.current = null;
+      if (!job.signal.aborted) setClearing(false);
     }
   }
 
@@ -97,15 +125,36 @@ function PrivateDownloads({ active }: { active: boolean }) {
       </div>}
     </form>
 
-    <div className="mb-3 mt-6 flex items-center justify-between gap-2">
+    <dialog ref={confirmClear} aria-labelledby="clear-title" aria-describedby="clear-detail"
+      onCancel={e => { if (clearing) e.preventDefault(); }} onKeyDown={e => e.stopPropagation()}
+      className="m-auto w-[min(90vw,390px)] rounded-(--r-lg) bg-s1 p-5 text-on backdrop:bg-black/65">
+      <h2 id="clear-title" className="text-base font-bold">清除历史记录？</h2>
+      <p id="clear-detail" className="mt-3 text-sm leading-6 text-mut">
+        将清除所有分页中已结束的任务，目前共 <strong className="text-on">{data?.history_count ?? 0} 条</strong>，包括可播放、失败、无可用视频和已取消的记录。
+        <span className="mt-2 block font-medium text-on">保留进行中的任务和网盘文件。</span>
+      </p>
+      {clearError && <p role="alert" className="mt-3 text-sm text-danger">{clearError}</p>}
+      <div className="mt-5 flex justify-end gap-2">
+        <button type="button" className={action + " min-h-11 bg-s3"} disabled={clearing} onClick={() => confirmClear.current?.close()}>取消</button>
+        <button type="button" className={action + " min-h-11 bg-danger/10 text-danger"} disabled={clearing} onClick={() => void clearHistory()}>
+          {clearing ? "清除中…" : "确认清除"}
+        </button>
+      </div>
+    </dialog>
+    <div className="mb-3 mt-6 flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-base font-bold">我的任务</h2>
       <div className="flex items-center gap-2">
-        {data?.enabled && !error && (tasks.some(isActive) || (data.focused && isActive(data.focused))) && <span className="text-xs text-mut">自动更新中</span>}
+        {data?.enabled && !error && (tasks.some(isActive) || (data.focused && isActive(data.focused))) && <span className="hidden text-xs text-mut sm:inline">自动更新中</span>}
+        <button type="button" className={action + " min-h-11 text-mut hover:bg-s3 hover:text-on"} title={data?.history_count ? "清除所有已结束的任务记录" : "暂无可清除的历史记录"} disabled={!data?.history_count || busy || clearing || !!error}
+          onClick={() => { setClearError(""); confirmClear.current?.showModal(); }}>
+          <ITrash size={15} />清除记录
+        </button>
         <button type="button" className={action + " bg-s3 text-on"} disabled={loading} onClick={refresh}>
           <IRefresh className={loading ? "animate-spin" : ""} size={15} />刷新
         </button>
       </div>
     </div>
+    {clearNotice && <p role="status" className="mb-2 text-sm text-primary">{clearNotice}</p>}
     <div role="group" aria-label="筛选任务" className="mb-3 flex gap-1 border-b border-on/10">
       {filters.map(([key, label]) => <button key={key} type="button" aria-pressed={key === filter}
         className="min-h-11 flex-1 border-b-2 border-transparent text-sm font-medium text-mut hover:text-on aria-pressed:border-primary aria-pressed:font-semibold aria-pressed:text-primary sm:flex-none sm:px-5"

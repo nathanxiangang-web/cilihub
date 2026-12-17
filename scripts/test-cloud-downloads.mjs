@@ -46,7 +46,7 @@ try {
     const pendingBoot = new Promise(resolve => { restoreSession = resolve; });
     const holdResults = new Promise(resolve => { finishSearch = resolve; });
     const blockedSearch = new Promise(resolve => { resumeSearch = resolve; });
-    let warmed = 0;
+    let warmed = 0, attempts = 0, clears = 0, cleared = false, nextPrepared = false;
     const button = name => page.getByRole("button", { name, exact: true });
     const shot = name => page.screenshot({ path: out + "/" + width + "-" + name + ".png", animations: "disabled" });
     page.on("pageerror", err => errors.push(err.message));
@@ -57,8 +57,17 @@ try {
       const send = json => route.fulfill({ json });
       if (path === "/rpc/app_boot") await pendingBoot;
       if (path === "/rpc/app_boot") return send({ logged_in: true, user: { id: 7, username: "Ocean", nickname: "Ocean" } });
-      if (path === "/rpc/api_feed") return send({ items: [{ id: 99, title: "回归测试" }], pagination: { pages: 1, total: 1 } });
-      if (path === "/rpc/api_play") return send({ video_url: "/media/library/99" });
+      if (path === "/rpc/api_feed") return send({ items: [99, 100, 101].map(id => ({ id, title: "回归测试 " + id })), pagination: { pages: 1, total: 3 } });
+      if (path === "/rpc/api_play") return send({ video_url: "/media/library/" + req.postDataJSON().id });
+      if (path === "/media/library/99") attempts++;
+      if (path === "/media/library/100") {
+        nextPrepared = true;
+        if (req.method() === "HEAD") {
+          assert(mobile && url.searchParams.has("prepare"));
+          return route.fulfill({ status: 204 });
+        }
+      }
+      if (path === "/media/library/101") return route.fulfill({ status: 403 });
       if (path === "/media/library/99" && !url.searchParams.has("fresh")) return route.fulfill({ status: 502 });
       if (path.startsWith("/rpc/")) return send({ items: [], pagination: { pages: 1, total: 0 }, ids: [] });
       if (path === api + "/library") return send({ videos: [library] });
@@ -95,11 +104,17 @@ try {
         queued = { id: 20, title: items[2].title, state: "queued", message: "", progress: null, files: [] };
         return send({ created: submissions === 1, task: queued });
       }
-      if (path === api) {
-        const rows = { all: [queued, progress, playable, failed].filter(Boolean), ready: [playable], active: [progress], issue: [failed] };
-        return send({ ...capability, tasks: rows[url.searchParams.get("filter") || "all"], has_more: false });
+      if (path === api + "/history") {
+        assert.equal(req.method(), "DELETE");
+        if (++clears === 1) return route.fulfill({ status: 503, json: { error: "清除失败，请重试" } });
+        cleared = true;
+        return send({ cleared: 2 });
       }
-      if (path.startsWith(api + "/18/files/") || path === "/media/library/77" || path === "/media/library/99") {
+      if (path === api) {
+        const rows = cleared ? { all: [queued, progress], ready: [], active: [queued, progress], issue: [] } : { all: [queued, progress, playable, failed].filter(Boolean), ready: [playable], active: [progress], issue: [failed] };
+        return send({ ...capability, history_count: cleared ? 0 : 2, tasks: rows[url.searchParams.get("filter") || "all"], has_more: false });
+      }
+      if (path.startsWith(api + "/18/files/") || path === "/media/library/77" || path === "/media/library/99" || path === "/media/library/100") {
         if (failMedia) return route.fulfill({ status: 502 });
         const start = Number((req.headers().range || "").match(/^bytes=(\d+)-/)?.[1] || 0);
         return route.fulfill({ status: 206, contentType: "video/mp4", body: clip.subarray(start),
@@ -109,9 +124,24 @@ try {
     });
     try {
       await page.goto(origin, { waitUntil: "domcontentloaded" });
-      await button("重新加载").first().click();
+      // A failed first request must recover without a click.
       await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>
         v.currentSrc.endsWith("/media/library/99?fresh=1") && v.readyState >= 2 && v.currentTime > .2));
+      assert.equal(attempts, 2);
+      await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 2);
+      assert(nextPrepared);
+      if (mobile) assert.equal(await page.locator("video").count(), 1);
+      else await page.waitForFunction(() => {
+        const v = document.querySelectorAll("video")[1];
+        return v && v.paused && v.readyState >= 1 && !v.currentTime;
+      });
+      const advance = () => page.locator(".snap-y").first().evaluate(el => { el.scrollTop += el.clientHeight; });
+      await advance();
+      await page.waitForFunction(() => [...document.querySelectorAll("video")].some(v =>
+        v.currentSrc.endsWith("/media/library/100") && !v.paused && v.currentTime > .3 && v.getVideoPlaybackQuality().totalVideoFrames > 0));
+      await advance();
+      await button("重新加载").first().waitFor();
+      assert.equal(await page.getByRole("link", { name: "打开原文件" }).getAttribute("href"), "/media/library/101?fresh=1");
       await button("搜索").first().click();
       await page.getByLabel("搜索关键词").fill("星海漫游");
       await button("搜索磁力").click();
@@ -141,14 +171,19 @@ try {
       await shot("search");
       let release;
       const hold = new Promise(resolve => { release = resolve; });
-      await page.route("**/media/library/77", async route => { await hold; await route.fallback(); });
+      await page.route("**/media/library/77", async route => {
+        await hold;
+        await route.fulfill({ status: 403 }).catch(() => {}); // the watchdog can abort this request
+      });
       await button("片库播放").click();
       await page.getByText("正在缓冲…").waitFor();
-      release();
+      if (!mobile) await page.getByText("网络较慢，正在缓冲…").waitFor();
+      if (mobile) release();
       await page.waitForFunction(() => {
         const v = document.querySelector("dialog video");
-        return v?.currentSrc.endsWith("/media/library/77") && v.currentTime > .2;
-      });
+        return v?.currentSrc.endsWith("/media/library/77?fresh=1") && v.currentTime > .2 && v.getVideoPlaybackQuality().totalVideoFrames > 0;
+      }, null, { timeout: 16000 });
+      release();
       await page.getByText("正在缓冲…").waitFor({ state: "hidden" });
       await button("关闭视频").click();
       assert.equal(submissions, 0);
@@ -215,9 +250,32 @@ try {
       assert(await button("添加任务").isDisabled());
       assert.equal(submissions, 1);
       await shot("unavailable");
+      await button("全部").click();
+      await page.getByText(failed.title).waitFor();
+      await button("清除记录").click();
+      const modal = page.getByRole("dialog", { name: "清除历史记录？" });
+      await modal.getByText("2 条", { exact: true }).waitFor();
+      await modal.getByText("保留进行中的任务和网盘文件。").waitFor();
+      await shot("clear");
+      await modal.getByRole("button", { name: "取消" }).click();
+      assert.equal(clears, 0);
+      await button("清除记录").click();
+      await button("确认清除").click();
+      await modal.getByRole("alert").waitFor();
+      assert(!cleared);
+      await button("确认清除").click();
+      await page.getByText("已清除 2 条历史记录").waitFor();
+      const tasks = page.getByRole("list", { name: "下载任务" });
+      await tasks.getByRole("listitem").nth(1).waitFor();
+      assert.equal(await tasks.getByRole("listitem").count(), 2);
+      assert(await button("清除记录").isDisabled());
+      assert.equal(clears, 2);
+      assert.equal(submissions, 1);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await shot("cleared");
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
-      console.log("PASS", width, "late session restore, incremental results, source ranking, MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root");
+      console.log("PASS", width, "late session restore, incremental results, source ranking, MP4 retry, instant library, cache, stalled sources, direct playback, single enqueue, filters, real video, seek, rate, playlist, resume, retry, disabled root, history cancel/error/clear, 403 recovery, next item playback");
     } finally {
       await shot("final");
       if (errors.length) console.log(errors);

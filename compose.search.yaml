@@ -1,0 +1,34 @@
+services:
+  web:
+    environment:
+      CILIHUB_MAGCRAW_ORIGIN: http://magnet-search:8900
+    depends_on:
+      magnet-search:
+        condition: service_healthy
+  magnet-search:
+    image: ghcr.io/nathanxiangang-web/cilihub-search:0.5.0
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 144m
+    environment:
+      MAGCRAW_INTERACTIVE: "1"
+      CI_API_KEY_FILE: /run/secrets/search-key
+    volumes:
+      - type: bind
+        source: "${CILIHUB_CLOUD_SECRET_DIR:-./private/cloud}/magcraw-key"
+        target: /run/secrets/search-key
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD, wget, -q, -T, '4', -O, /dev/null, 'http://127.0.0.1:8900/']
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      options:
+        max-size: 5m
+        max-file: '2'

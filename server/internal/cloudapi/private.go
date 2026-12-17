@@ -145,6 +145,15 @@ func filteredStates(filter string) ([]string, bool) {
 	}
 }
 
+func (s *Service) clearHistory(w http.ResponseWriter, _ *http.Request, owner int64) {
+	n, err := s.db.ClearCloudHistory(owner)
+	if err != nil {
+		fail(w, 503, "暂时无法清除记录，请稍后重试")
+		return
+	}
+	write(w, 200, map[string]int64{"cleared": n})
+}
+
 // Keep the list page and its continuation marker in a single query.
 func (s *Service) writePage(w http.ResponseWriter, r *http.Request, owner int64, tasks []store.CloudTask) {
 	more := len(tasks) > 100
@@ -160,11 +169,18 @@ func (s *Service) writePage(w http.ResponseWriter, r *http.Request, owner int64,
 		}
 	}
 	problem := s.privateProblem(r.Context())
-	response := map[string]any{"tasks": views, "has_more": more, "enabled": problem == "", "unavailable_reason": problem, "search_enabled": s.magnets != nil}
+	count, err := s.db.CloudHistoryCount(owner)
+	if err != nil {
+		fail(w, 503, "暂时无法读取下载记录")
+		return
+	}
+	response := map[string]any{"history_count": count, "tasks": views, "has_more": more, "enabled": problem == "", "unavailable_reason": problem, "search_enabled": s.magnets != nil}
 	// An existing task returned on resubmission may be on an older page.
 	if focus > 0 {
 		if task, err := s.db.CloudTask(owner, focus); err == nil {
-			response["focused"] = view(task)
+			if !task.HistoryHidden {
+				response["focused"] = view(task)
+			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			fail(w, 503, "暂时无法读取指定任务")
 			return

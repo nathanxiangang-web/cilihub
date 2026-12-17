@@ -21,8 +21,8 @@ services:
         max-size: 10m
         max-file: '3'
   web:
-    image: cilihub:local
-    pull_policy: never
+    image: "${CILIHUB_IMAGE:-cilihub:local}"
+    pull_policy: "${CILIHUB_PULL_POLICY:-never}"
     restart: unless-stopped
     environment:
       OPENLIST_ORIGIN: "${OPENLIST_ORIGIN:?set the OpenList HTTPS origin}"
